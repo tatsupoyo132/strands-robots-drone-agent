@@ -173,7 +173,15 @@ class FlightSession:
         self.robot.cleanup()
 
     def state(self) -> DroneState:
-        return DroneState.from_mujoco(self._d)
+        # The engine lock (held by send_action around each mj_step) gives a
+        # consistent snapshot even while a command runs on another thread.
+        with self.robot._lock:
+            return DroneState.from_mujoco(self._d)
+
+    def on_ground(self) -> bool:
+        """True if the drone is touching the ground plane."""
+        with self.robot._lock:
+            return self._contacts()[0]
 
     @property
     def fault(self) -> str | None:

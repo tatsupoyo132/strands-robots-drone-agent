@@ -32,6 +32,10 @@ pip install -r requirements.txt
 pip install -e .
 ```
 
+Agent 方式の実行には Amazon Bedrock を利用できる AWS 認証情報が必要
+（`~/.aws` の設定、または `AWS_PROFILE` / `AWS_REGION` 環境変数）。
+既定モデルは `global.amazon.nova-2-lite-v1:0`。
+
 ## 使い方
 
 ```bash
@@ -41,9 +45,56 @@ python scripts/inspect_model.py
 # ミキサーの符号・軸確認（ホバー＋各軸トルクパルスの開ループ試験）
 python scripts/check_signs.py
 
-# Flight Controller 単体試験（離陸→目標地点→着陸 を同一条件で3回）
+# Flight Controller 単体試験 = 固定ルール方式（離陸→目標地点→着陸 を同一条件で3回）
 python scripts/test_controller.py --trials 3
+
+# Strands Agent 経由のミッション（同じミッション・同じツールを Agent が判断して実行）
+python scripts/run_agent_mission.py --trials 3 [--model MODEL_ID] [--max-calls 20]
 ```
+
+どのスクリプトもリポジトリのルートから実行する。試験系は全試行成功で終了コード 0。
+
+### MVP ミッション（`drone_agent.mission.GoalMission`）
+
+地上 (0, 0) から真上に高度 1.0 m へ離陸 → 目標 (2.0, 1.0, 1.5) へ移動 → その場で着陸。
+成功判定はツール履歴と最終状態のみで行い、Agent の自己申告は使わない。
+
+| 判定項目 | 条件 |
+|---|---|
+| 異常なし | `collision` / `control_error` / `out_of_bounds` が一度もない |
+| 離陸 | 最初に成功した `move_to` が (0, 0, 1.0) の 0.1 m 以内 |
+| 目標到達 | 成功した `move_to` のいずれかが目標の 0.1 m 以内 |
+| 着陸 | 最後の飛行コマンドが `land` で success、着陸位置が目標 xy の 0.15 m 以内 |
+| 時間 | 飛行コマンドのシミュレーション時間合計 ≤ 60 s |
+
+## Agent ツール
+
+Agent 方式と固定ルール方式は、同じ `drone_agent.commands.DroneCommands` を経由する
+（検証・出力形式・ログが同一）。Agent に渡すのは次の4ツールだけ。
+
+| ツール | 内容 |
+|---|---|
+| `get_drone_state()` | 位置・速度・姿勢（度）・角速度・接地有無・fault |
+| `move_to(x, y, z, yaw_deg=0)` | 目標へ移動して静定まで待つ（離陸もこれで行う） |
+| `land()` | 現在の x, y で垂直降下し、接地後にモーター停止 |
+| `reset_simulation()` | ミッション開始位置の地上へ戻し fault を解除 |
+
+- ツール説明中の範囲・許容誤差は `FlightConfig` から生成する（実際の検証値と常に一致）。
+- `SequentialToolExecutor` で 1 回に 1 ツールずつ実行。並行呼び出しは `FlightSession` 側でも拒否する。
+- 1 試行あたりのツール呼び出し上限（既定 20）に達すると `agent.cancel()` でループを止める。
+
+## ログ
+
+1 試行 = 1 ファイル `logs/<UTC時刻>_<rule|agent>_<id>.jsonl`。
+
+| type | 内容 |
+|---|---|
+| `run_start` | モード、ミッション、初期状態、FlightConfig/制御ゲイン、制御周期、git commit（dirty 含む）、各パッケージのバージョン、seed（現状は決定的なため null）、Agent 方式ではモデル ID・システムプロンプト・指示文 |
+| `tool_call` | 呼び出し順、ツール名、入力、出力（Agent に返した観測そのもの）、シミュレーション時刻、実時間 |
+| `state` | 25 Hz で間引いた位置・速度・姿勢・角速度・目標・推力/トルク指令・各ローター推力・飽和フラグ |
+| `agent` | 最終応答、stop_reason、トークン使用量、全メッセージ（Agent 方式のみ） |
+| `error` | 試行中の例外とトレースバック（試行は失敗扱いで次へ進む） |
+| `run_end` | 成否、終了理由（`mission complete` / 異常種別 / 未達項目）、判定項目、指標 |
 
 ## Flight Controller
 
@@ -73,10 +124,21 @@ python scripts/test_controller.py --trials 3
 ## ディレクトリ
 
 ```
-src/drone_agent/   シミュレーション・ミキサー・Flight Controller・Agentツール
-scripts/           モデル検査・FC単体試験・Agentミッション実行
-logs/              実行ログ（JSONL、git管理外）
-docs/              設計・検証メモ
+src/drone_agent/
+  sim.py         Strands Robots でのロード、gear 補正、推力→レンチ行列
+  mixer.py       [T, τ] → ローター推力（飽和優先度付き）
+  state.py       DroneState（型付き状態）
+  controller.py  カスケード制御器（位置P → 速度PI → SO(3)姿勢PD）
+  flight.py      FlightSession（fly_to / land / reset、異常検知、排他制御）
+  commands.py    DroneCommands（両方式共通の高レベルコマンド＋記録）
+  tools.py       Strands Agent 用ツール
+  mission.py     GoalMission（指示文・固定ルール手順・成否判定）
+  harness.py     1 試行の実行・評価・ログ
+  logger.py      JSONL ロガー
+  report.py      コンソール表示
+scripts/         モデル検査・符号確認・FC単体試験・Agentミッション
+logs/            実行ログ（JSONL、git管理外）
+docs/            設計・検証メモ
 ```
 
 ## 既知の制約

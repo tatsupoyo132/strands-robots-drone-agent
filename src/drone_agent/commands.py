@@ -1,0 +1,104 @@
+"""High-level drone commands shared by the agent tools and the rule-based baseline.
+
+Both execution modes go through this class so they use identical commands,
+validation, outputs and logging.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Callable
+from typing import Any
+
+from drone_agent.flight import FlightSession
+from drone_agent.logger import RunLogger
+
+
+class DroneCommands:
+    def __init__(
+        self,
+        session: FlightSession,
+        logger: RunLogger | None = None,
+        max_calls: int | None = None,
+        start_xy: tuple[float, float] = (0.0, 0.0),
+    ):
+        """
+        Args:
+            max_calls: tool call budget. The call that uses the last unit of
+                budget triggers ``on_budget_exhausted``; later calls are rejected.
+            start_xy: where reset_simulation places the drone (the mission start).
+        """
+        self.session = session
+        self.logger = logger
+        self.max_calls = max_calls
+        self.start_xy = start_xy
+        self.on_budget_exhausted: Callable[[], None] | None = None
+        self.history: list[dict[str, Any]] = []
+
+    # ------------------------------------------------------------ commands
+
+    def get_drone_state(self) -> dict:
+        return self._call("get_drone_state", {}, self._state_payload)
+
+    def move_to(self, x: float, y: float, z: float, yaw_deg: float = 0.0) -> dict:
+        def run() -> dict:
+            try:
+                yaw = math.radians(float(yaw_deg))
+            except (TypeError, ValueError):
+                yaw = float("nan")  # rejected by fly_to with a reason
+            return self.session.fly_to((x, y, z), yaw=yaw).to_dict()
+
+        return self._call("move_to", {"x": x, "y": y, "z": z, "yaw_deg": yaw_deg}, run)
+
+    def land(self) -> dict:
+        return self._call("land", {}, lambda: self.session.land().to_dict())
+
+    def reset_simulation(self) -> dict:
+        def run() -> dict:
+            self.session.reset(self.start_xy)
+            x, y = self.start_xy
+            msg = f"simulation reset; drone at rest on the ground at x={x}, y={y}"
+            return self._state_payload() | {"message": msg}
+
+        return self._call("reset_simulation", {}, run)
+
+    # ------------------------------------------------------------ internals
+
+    def _state_payload(self) -> dict:
+        return {
+            "status": "success",
+            "state": self.session.state().to_dict(),
+            "on_ground": self.session.on_ground(),
+            "fault": self.session.fault,
+        }
+
+    def _call(self, name: str, inputs: dict, fn: Callable[[], dict]) -> dict:
+        n = len(self.history) + 1
+        sim_t0 = self.session.state().time
+        wall_t0 = time.perf_counter()
+        if self.max_calls is not None and n > self.max_calls:
+            output = {"status": "rejected", "message": f"tool call budget of {self.max_calls} exhausted"}
+        else:
+            try:
+                output = fn()
+            except Exception as e:  # surface to the caller and log instead of crashing the run
+                output = {"status": "internal_error", "message": f"{type(e).__name__}: {e}"}
+        sim_t1 = self.session.state().time
+        record = {
+            "index": n,
+            "name": name,
+            "input": inputs,
+            "output": output,
+            "sim_time_start": round(sim_t0, 4),
+            "sim_time_end": round(sim_t1, 4),
+            # reset rewinds the sim clock; it consumes no flight time.
+            "sim_elapsed_s": 0.0 if name == "reset_simulation" else round(max(sim_t1 - sim_t0, 0.0), 4),
+            "wall_ms": round((time.perf_counter() - wall_t0) * 1000, 1),
+        }
+        self.history.append(record)
+        if self.logger:
+            self.logger.event("tool_call", **record)
+        if self.max_calls is not None and n == self.max_calls and self.on_budget_exhausted:
+            self.on_budget_exhausted()
+        return output
