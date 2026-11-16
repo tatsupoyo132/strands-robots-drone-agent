@@ -40,7 +40,35 @@ python scripts/inspect_model.py
 
 # ミキサーの符号・軸確認（ホバー＋各軸トルクパルスの開ループ試験）
 python scripts/check_signs.py
+
+# Flight Controller 単体試験（離陸→目標地点→着陸 を同一条件で3回）
+python scripts/test_controller.py --trials 3
 ```
+
+## Flight Controller
+
+`drone_agent.flight.FlightSession` がシミュレーションと制御器を保持し、`fly_to` / `land` の
+各コマンド内で固定周期（250 Hz = 0.002 s × 2 substep）の制御ループを完了まで回す。
+物理時間はコマンド実行中にしか進まないため、Agent の推論待ちは制御ループに入らない。
+
+| 段 | 内容 |
+|---|---|
+| 位置 P | 目標位置 → 速度目標（水平 1.0 m/s、上昇 0.8 m/s、下降 0.5 m/s で制限） |
+| 速度 PI | 速度誤差 → 加速度指令（傾き 25° 以内、接地中・飽和中は積分停止） |
+| 姿勢目標 | 加速度＋ヨー → 目標姿勢 R_d と合計推力 T |
+| 姿勢 PD | SO(3) 幾何学的制御（Lee et al. 2010）、慣性テンソルでゲインをスケール |
+| ミキサー | [T, τ] → 4ローター推力（roll/pitch > 推力 > yaw の優先度で飽和処理） |
+
+ヨー目標は 45°/s でスルーさせる（180° の姿勢誤差で SO(3) 誤差が 0 になる特異点を避けるため）。
+
+終了ステータス: `success` / `timeout` / `collision` / `control_error` / `out_of_bounds` / `rejected`。
+`collision`・`control_error`・`out_of_bounds` の後は `reset()` するまで操作を拒否する。
+
+| 安全制約 | 値 |
+|---|---|
+| 目標座標 | \|x\|,\|y\| ≤ 4.0 m、0.2 ≤ z ≤ 3.5 m、1回の移動 ≤ 8.0 m |
+| 中断条件 | \|x\|,\|y\| > 4.5 m、z > 4.0 m、傾き > 60°、地面以外との接触、0.5 m/s 超での接地 |
+| 到達判定 | 位置誤差 < 0.1 m、速度 < 0.15 m/s、ヨー誤差 < 5° を 0.5 s 維持 |
 
 ## ディレクトリ
 
