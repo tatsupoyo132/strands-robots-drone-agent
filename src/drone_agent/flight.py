@@ -211,9 +211,24 @@ class FlightSession:
     or bounds violation the session must be reset before flying again.
     """
 
-    def __init__(self, config: FlightConfig | None = None, on_step: StepCallback | None = None):
+    def __init__(
+        self,
+        config: FlightConfig | None = None,
+        on_step: StepCallback | None = None,
+        viewer: bool = False,
+        realtime: bool | None = None,
+    ):
+        """
+        Args:
+            viewer: open the interactive MuJoCo viewer (needs a display;
+                on WSL2 this uses WSLg). The camera follows the drone.
+            realtime: pace the control loop to wall-clock time so motion is
+                watchable. Defaults to ``viewer``. Physics results are the
+                same either way; only wall-clock duration changes.
+        """
         self.cfg = config or FlightConfig()
         self.on_step = on_step
+        self.realtime = viewer if realtime is None else realtime
         self.robot = create_sim()
         m, d = self.robot.mj_model, self.robot.mj_data
         self._m, self._d = m, d
@@ -238,11 +253,14 @@ class FlightSession:
         self._ground = False
         self._lock = threading.Lock()
         self._fault: str | None = None
+        if viewer:
+            self._open_viewer()
         self.reset()
 
     # ------------------------------------------------------------------ API
 
     def close(self) -> None:
+        self.robot.close_viewer()
         self.robot.cleanup()
 
     def state(self) -> DroneState:
@@ -276,6 +294,7 @@ class FlightSession:
             self.controller.reset()
             self.policy.cut_motors()
             self._fault = None
+            self._sync_viewer()  # show the teleported pose before the next step
             return self.state()
 
     def validate_target(self, target) -> str | None:
@@ -386,7 +405,8 @@ class FlightSession:
             control_frequency=round(1.0 / self.dt, 9),
             control_substeps=self.cfg.substeps,
             action_horizon=1,
-            fast_mode=True,  # unpaced: sim time is decoupled from wall time
+            # Unpaced unless watching: sim time is decoupled from wall time.
+            fast_mode=not self.realtime,
             stop_when=stop_when,
         )
         if (e := self.policy.take_error()) is not None:
@@ -394,6 +414,27 @@ class FlightSession:
         if res.get("status") != "success":
             raise RuntimeError(f"run_policy failed: {res.get('content')}")
         return res
+
+    def _open_viewer(self) -> None:
+        res = self.robot.open_viewer()
+        if res.get("status") != "success":
+            raise RuntimeError(f"open_viewer failed (is a display available?): {res.get('content')}")
+        # The engine syncs the viewer on every send_action; additionally make
+        # the camera track the drone. _viewer_handle is the engine's
+        # mujoco.viewer handle (no public accessor in strands-robots 0.5.3).
+        handle = getattr(self.robot, "_viewer_handle", None)
+        if handle is not None:
+            with handle.lock():
+                handle.cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
+                handle.cam.trackbodyid = self._bid
+                handle.cam.distance = 4.0
+                handle.cam.elevation = -20.0
+                handle.cam.azimuth = 135.0
+
+    def _sync_viewer(self) -> None:
+        handle = getattr(self.robot, "_viewer_handle", None)
+        if handle is not None:
+            handle.sync()
 
     def _contacts(self) -> tuple[bool, int | None]:
         """(drone touches ground, id of first non-ground geom the drone touches or None)."""

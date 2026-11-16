@@ -6,7 +6,7 @@ and writes logs/<run_id>.jsonl including the agent's messages.
 
 Requires AWS credentials with Bedrock access.
 
-Usage: python scripts/run_agent_mission.py [--trials 3] [--model MODEL_ID] [--max-calls 20]
+Usage: python scripts/run_agent_mission.py [--trials 3] [--viewer] [--model MODEL_ID] [--max-calls 20]
 Exit code 0 only if all trials pass.
 """
 
@@ -84,12 +84,13 @@ def make_executor(model: str, prompt: str, instruction: str):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--trials", type=int, default=3)
+    ap.add_argument("--viewer", action="store_true", help="open the MuJoCo viewer and run in real time")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--max-calls", type=int, default=20, help="tool call budget per trial")
     args = ap.parse_args()
 
     mission = GoalMission()
-    session = FlightSession()
+    session = FlightSession(viewer=args.viewer)
     prompt = system_prompt(session.cfg)
     execute = make_executor(args.model, prompt, mission.instruction())
     passed = 0
@@ -111,6 +112,8 @@ def main() -> int:
             passed += evaluation["success"]
             print(format_trial(i, evaluation, commands, log_path))
     finally:
+        if args.viewer and sys.stdin.isatty():
+            input("\nPress Enter to close the viewer...")
         session.close()
     print(f"\nRESULT: {passed}/{args.trials} passed")
     return 0 if passed == args.trials else 1

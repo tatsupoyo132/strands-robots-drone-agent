@@ -54,6 +54,20 @@ python scripts/run_agent_mission.py --trials 3 [--model MODEL_ID] [--max-calls 2
 
 どのスクリプトもリポジトリのルートから実行する。試験系は全試行成功で終了コード 0。
 
+### ビューアで確認する
+
+`--viewer` を付けると MuJoCo のビューアを開き、実時間ペースで飛行を表示する（カメラは機体を追従）。
+終了後は Enter でビューアを閉じる。
+
+```bash
+python scripts/test_controller.py --trials 1 --viewer
+python scripts/run_agent_mission.py --trials 1 --viewer   # Bedrock を呼ぶので注意
+```
+
+- ディスプレイが必要（WSL2 では WSLg）。表示がない環境では `open_viewer failed` で終了する。
+- 物理計算の結果は `--viewer` の有無で変わらない（実時間に合わせて待つだけ）。
+- Agent 方式では、Agent の推論中は物理時間が止まるため、機体は空中で静止して見える。
+
 ### MVP ミッション（`drone_agent.mission.GoalMission`）
 
 地上 (0, 0) から真上に高度 1.0 m へ離陸 → 目標 (2.0, 1.0, 1.5) へ移動 → その場で着陸。

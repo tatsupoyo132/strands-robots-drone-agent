@@ -6,7 +6,7 @@ command sequence through the same DroneCommands the agent uses:
 
 Each trial writes logs/<run_id>.jsonl.
 
-Usage: python scripts/test_controller.py [--trials 3]
+Usage: python scripts/test_controller.py [--trials 3] [--viewer]
 Exit code 0 only if all trials pass.
 """
 
@@ -22,10 +22,11 @@ from drone_agent.report import format_trial
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--trials", type=int, default=3)
+    ap.add_argument("--viewer", action="store_true", help="open the MuJoCo viewer and run in real time")
     args = ap.parse_args()
 
     mission = GoalMission()
-    session = FlightSession()
+    session = FlightSession(viewer=args.viewer)
     passed = 0
     try:
         print(f"mission={mission.to_dict()}  control_dt={session.dt}s")
@@ -36,6 +37,8 @@ def main() -> int:
             passed += evaluation["success"]
             print(format_trial(i, evaluation, commands, log_path))
     finally:
+        if args.viewer and sys.stdin.isatty():
+            input("\nPress Enter to close the viewer...")
         session.close()
     print(f"\nRESULT: {passed}/{args.trials} passed")
     return 0 if passed == args.trials else 1
