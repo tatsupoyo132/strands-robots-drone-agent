@@ -1,8 +1,10 @@
-"""Flight session: owns the simulation and runs the controller loop.
+"""Flight session: owns the simulation and runs the flight controller policy.
 
-High-level commands (``fly_to``, ``land``) run the fixed-rate control loop
-to completion inside a single call. Physics only advances inside these
-calls, so agent think-time never enters the control loop.
+High-level commands (``fly_to``, ``land``) set the policy's setpoint and run
+it with Strands Robots ``run_policy`` (unpaced, fixed control rate) until a
+per-step supervisor (``stop_when``) reports arrival or a fault, or the step
+budget (timeout) runs out. Physics only advances inside these calls, so
+agent think-time never enters the control loop.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ import functools
 import math
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import Enum
 
 import mujoco
@@ -19,8 +21,8 @@ import numpy as np
 
 from drone_agent.controller import ControllerConfig, ControlOutput, FlightController, Setpoint
 from drone_agent.mixer import Mixer
+from drone_agent.policy import FlightControllerPolicy
 from drone_agent.sim import (
-    ACTION_KEYS,
     ROBOT_NAME,
     actuator_ids,
     body_id,
@@ -28,7 +30,7 @@ from drone_agent.sim import (
     create_sim,
     wrench_matrix,
 )
-from drone_agent.state import DroneState
+from drone_agent.state import DroneState, wrap_angle
 
 
 class FlightStatus(str, Enum):
@@ -100,7 +102,7 @@ class FlightResult:
         }
 
 
-StepCallback = Callable[[DroneState, Setpoint, ControlOutput], None]
+StepCallback = Callable[[DroneState, Setpoint, ControlOutput], None]  # (state after step, ramped setpoint, control output)
 
 
 def _command(method):
@@ -123,11 +125,6 @@ def _command(method):
     return wrapper
 
 
-def _wrap(angle: float) -> float:
-    """Wrap to (-pi, pi]."""
-    return math.atan2(math.sin(angle), math.cos(angle))
-
-
 def _check_timeout(timeout_s: float | None, default: float) -> float | str:
     if timeout_s is None:
         return default
@@ -138,6 +135,72 @@ def _check_timeout(timeout_s: float | None, default: float) -> float | str:
     if not math.isfinite(t) or t <= 0:
         return "timeout_s must be a positive finite number"
     return t
+
+
+class _Supervisor:
+    """``stop_when`` hook for ``run_policy``: fault detection, arrival check and logging.
+
+    PolicyRunner evaluates it after every applied action (and once before the
+    first one, which is ignored). Returning True ends the rollout; exceptions
+    are kept and re-raised by the session because PolicyRunner swallows them.
+    """
+
+    def __init__(
+        self,
+        session: FlightSession,
+        sp: Setpoint,
+        done: Callable[[DroneState, bool], bool],
+        hold_s: float,
+        ok_msg: str,
+        s0: DroneState,
+    ):
+        self.session = session
+        self.sp = sp
+        self.done = done
+        self.hold_s = hold_s
+        self.ok_msg = ok_msg
+        self.state = s0
+        self.seen = session.policy.steps
+        self.steps = 0
+        self.saturated = 0
+        self.max_tilt = s0.tilt
+        self.held = 0.0
+        self.outcome: tuple[FlightStatus, str] | None = None
+        self.error: BaseException | None = None
+
+    def __call__(self, _sim) -> bool:
+        sess = self.session
+        policy = sess.policy
+        if policy.steps == self.seen:
+            return False  # no new action since the last evaluation (pre-run check)
+        self.seen = policy.steps
+        if policy.error is not None:
+            return True  # re-raised by FlightSession._run_policy
+        try:
+            s = self.state = DroneState.from_mujoco(sess._d)
+            ground, other = sess._contacts()
+            sess._ground = ground
+            self.steps += 1
+            out = policy.last_output
+            if out is None:
+                self.outcome = (FlightStatus.CONTROL_ERROR, "no control output during flight")
+                return True
+            self.saturated += out.mix.saturated
+            tilt = s.tilt
+            self.max_tilt = max(self.max_tilt, tilt)
+            if sess.on_step:
+                sess.on_step(s, self.sp, out)
+            if (fault := sess._check(s, tilt, ground, other)) is not None:
+                self.outcome = fault
+                return True
+            self.held = self.held + sess.dt if self.done(s, ground) else 0.0
+            if self.held >= self.hold_s:
+                self.outcome = (FlightStatus.SUCCESS, self.ok_msg)
+                return True
+            return False
+        except BaseException as e:
+            self.error = e
+            return True
 
 
 class FlightSession:
@@ -163,6 +226,16 @@ class FlightSession:
         self.controller = FlightController(
             mixer, float(m.body_subtreemass[self._bid]), body_inertia(m), self.dt, self.cfg.controller
         )
+        self.policy = FlightControllerPolicy(
+            self.controller,
+            self.dt,
+            np.radians(self.cfg.yaw_rate_deg_s),
+            # Ground contact as last computed by the supervisor (after the
+            # previous step), so contacts are scanned once per step.
+            ground_contact=lambda: self._ground,
+            clock=lambda: float(self._d.time),
+        )
+        self._ground = False
         self._lock = threading.Lock()
         self._fault: str | None = None
         self.reset()
@@ -201,6 +274,7 @@ class FlightSession:
             d.ctrl[:] = 0.0
             mujoco.mj_forward(self._m, d)
             self.controller.reset()
+            self.policy.cut_motors()
             self._fault = None
             return self.state()
 
@@ -239,12 +313,12 @@ class FlightSession:
             return FlightResult(FlightStatus.REJECTED, "yaw must be a number", self.state())
         if not math.isfinite(yaw):
             return FlightResult(FlightStatus.REJECTED, "yaw must be finite", self.state())
-        yaw = _wrap(yaw)
+        yaw = wrap_angle(yaw)
         sp = Setpoint(np.asarray(target, dtype=float), yaw)
         tol, vtol, ytol = self.cfg.pos_tol, self.cfg.vel_tol, np.radians(self.cfg.yaw_tol_deg)
 
         def arrived(s: DroneState, ground: bool) -> bool:
-            yaw_err = abs(_wrap(s.rpy[2] - yaw))
+            yaw_err = abs(wrap_angle(s.rpy[2] - yaw))
             return np.linalg.norm(s.pos - sp.pos) < tol and np.linalg.norm(s.vel) < vtol and yaw_err < ytol
 
         return self._run(sp, arrived, self.cfg.settle_s, timeout, "reached target")
@@ -267,8 +341,9 @@ class FlightSession:
         if not r.ok:
             return r
         n = round(self.cfg.motor_off_s / self.dt)
-        for _ in range(n):
-            self._send(np.zeros(4))
+        self.policy.cut_motors()
+        if n > 0:
+            self._run_policy(n, stop_when=None, instruction="motors off")
         s = self.state()
         status, msg = FlightStatus.SUCCESS, "landed, motors off"
         if s.tilt > np.radians(10) or s.pos[2] > 0.05:
@@ -288,44 +363,37 @@ class FlightSession:
         timeout_s: float,
         ok_msg: str,
     ) -> FlightResult:
-        s = self.state()
-        ground, _ = self._contacts()
-        t0 = s.time
-        held = 0.0
-        steps = sat = 0
-        max_tilt = s.tilt
+        """Track ``sp`` with the policy until ``done`` holds for ``hold_s``, a fault, or timeout."""
+        s0 = self.state()
+        self._ground = self._contacts()[0]
+        self.policy.track(sp, current_yaw=float(s0.rpy[2]))
+        sup = _Supervisor(self, sp, done, hold_s, ok_msg, s0)
+        n_steps = max(1, math.ceil(timeout_s / self.dt - 1e-9))
+        self._run_policy(n_steps, stop_when=sup, instruction=ok_msg)
+        if sup.error is not None:
+            raise sup.error
+        status, msg = sup.outcome or (FlightStatus.TIMEOUT, f"not done within {timeout_s} s")
+        s = sup.state
+        return FlightResult(status, msg, s, s.time - s0.time, sup.steps, float(np.degrees(sup.max_tilt)), sup.saturated)
 
-        yaw_ref = float(s.rpy[2])
-        max_dyaw = np.radians(self.cfg.yaw_rate_deg_s) * self.dt
-
-        def result(status: FlightStatus, msg: str) -> FlightResult:
-            return FlightResult(status, msg, s, s.time - t0, steps, float(np.degrees(max_tilt)), sat)
-
-        while s.time - t0 < timeout_s:
-            yaw_ref += float(np.clip(_wrap(sp.yaw - yaw_ref), -max_dyaw, max_dyaw))
-            out = self.controller.update(s, replace(sp, yaw=yaw_ref), on_ground=ground)
-            self._send(out.mix.thrusts)
-            s = self.state()
-            ground, other = self._contacts()
-            steps += 1
-            sat += out.mix.saturated
-            tilt = s.tilt
-            max_tilt = max(max_tilt, tilt)
-            if self.on_step:
-                self.on_step(s, sp, out)
-            if (fault := self._check(s, tilt, ground, other)) is not None:
-                return result(*fault)
-            held = held + self.dt if done(s, ground) else 0.0
-            if held >= hold_s:
-                return result(FlightStatus.SUCCESS, ok_msg)
-        return result(FlightStatus.TIMEOUT, f"not done within {timeout_s} s")
-
-    def _send(self, thrusts: np.ndarray) -> None:
-        res = self.robot.send_action(
-            dict(zip(ACTION_KEYS, map(float, thrusts))), robot_name=ROBOT_NAME, n_substeps=self.cfg.substeps
+    def _run_policy(self, n_steps: int, stop_when: Callable | None, instruction: str) -> dict:
+        """Run the flight controller policy through Strands Robots for at most ``n_steps`` control steps."""
+        res = self.robot.run_policy(
+            robot_name=ROBOT_NAME,
+            policy_object=self.policy,
+            instruction=instruction,
+            n_steps=n_steps,
+            control_frequency=round(1.0 / self.dt, 9),
+            control_substeps=self.cfg.substeps,
+            action_horizon=1,
+            fast_mode=True,  # unpaced: sim time is decoupled from wall time
+            stop_when=stop_when,
         )
+        if (e := self.policy.take_error()) is not None:
+            raise e
         if res.get("status") != "success":
-            raise RuntimeError(f"send_action failed: {res}")
+            raise RuntimeError(f"run_policy failed: {res.get('content')}")
+        return res
 
     def _contacts(self) -> tuple[bool, int | None]:
         """(drone touches ground, id of first non-ground geom the drone touches or None)."""

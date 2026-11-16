@@ -16,6 +16,11 @@ import mujoco
 import numpy as np
 
 
+def wrap_angle(angle: float) -> float:
+    """Wrap to (-pi, pi]."""
+    return float(np.arctan2(np.sin(angle), np.cos(angle)))
+
+
 @dataclass(frozen=True)
 class DroneState:
     time: float
@@ -33,6 +38,21 @@ class DroneState:
             quat=data.qpos[3:7].copy(),
             vel=data.qvel[0:3].copy(),
             ang_vel=data.qvel[3:6].copy(),
+        )
+
+    @classmethod
+    def from_observation(cls, obs: dict, time: float) -> DroneState:
+        """From a Strands Robots observation (``robot.get_observation``).
+
+        ``base_lin_vel`` is world frame and ``base_ang_vel`` body frame (the
+        free-joint qvel), matching :meth:`from_mujoco`.
+        """
+        return cls(
+            time=float(time),
+            pos=np.asarray(obs["base_pos"], dtype=float),
+            quat=np.asarray(obs["base_quat"], dtype=float),
+            vel=np.asarray(obs["base_lin_vel"], dtype=float),
+            ang_vel=np.asarray(obs["base_ang_vel"], dtype=float),
         )
 
     @property

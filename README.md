@@ -98,9 +98,24 @@ Agent 方式と固定ルール方式は、同じ `drone_agent.commands.DroneComm
 
 ## Flight Controller
 
-`drone_agent.flight.FlightSession` がシミュレーションと制御器を保持し、`fly_to` / `land` の
-各コマンド内で固定周期（250 Hz = 0.002 s × 2 substep）の制御ループを完了まで回す。
-物理時間はコマンド実行中にしか進まないため、Agent の推論待ちは制御ループに入らない。
+Flight Controller は Strands Robots の **Policy**（`drone_agent.policy.FlightControllerPolicy`）として実装し、
+`robot.run_policy()`（PolicyRunner）で実行する。全ローター指令が Strands Robots の
+`get_observation → policy.get_actions → send_action` 経路を通る。
+
+```
+Agent ─ move_to ─▶ FlightSession.fly_to
+                      └─ robot.run_policy(policy_object=FlightControllerPolicy,
+                                          control_frequency=250, control_substeps=2,
+                                          action_horizon=1, fast_mode=True,
+                                          n_steps=タイムアウト分, stop_when=supervise)
+                            └─ 毎ステップ: get_actions(観測) → 4ローター推力 → send_action
+                               supervise(): 異常検知・到達判定・ログ → True で終了
+```
+
+- 目標値は自然言語の instruction ではなく `FlightSession` が Policy に直接渡す（`reads_instruction=False`）。
+- `fast_mode=True`（実時間に同期しない）で、物理時間はコマンド実行中にしか進まない。Agent の推論待ちは制御ループに入らない。
+- 観測 `base_lin_vel` はワールド系、`base_ang_vel` は機体系（free joint の qvel と同じ）であることを実測で確認済み。
+- 接地判定は観測に含まれないため、Policy にはセッションから接触判定関数を渡している。
 
 | 段 | 内容 |
 |---|---|
@@ -129,7 +144,8 @@ src/drone_agent/
   mixer.py       [T, τ] → ローター推力（飽和優先度付き）
   state.py       DroneState（型付き状態）
   controller.py  カスケード制御器（位置P → 速度PI → SO(3)姿勢PD）
-  flight.py      FlightSession（fly_to / land / reset、異常検知、排他制御）
+  policy.py      FlightControllerPolicy（制御器を Strands Robots Policy として包む）
+  flight.py      FlightSession（run_policy で fly_to / land、異常検知、排他制御）
   commands.py    DroneCommands（両方式共通の高レベルコマンド＋記録）
   tools.py       Strands Agent 用ツール
   mission.py     GoalMission（指示文・固定ルール手順・成否判定）
