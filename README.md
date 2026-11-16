@@ -29,6 +29,17 @@ Agent は物理 step や actuator 値を直接操作しない。
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+pip install -e .
+```
+
+## 使い方
+
+```bash
+# モデル検査（質量・慣性・actuator・地面・gear補正前後の推力→レンチ行列）
+python scripts/inspect_model.py
+
+# ミキサーの符号・軸確認（ホバー＋各軸トルクパルスの開ループ試験）
+python scripts/check_signs.py
 ```
 
 ## ディレクトリ
@@ -44,4 +55,11 @@ docs/              設計・検証メモ
 
 - Skydio X2（MuJoCo Menagerie 版 `x2.xml`）は、ヨー反トルクの gear 符号が roll と同じパターン
   （左右で符号が分かれる）になっており、推力→[T, τx, τy, τz] の変換行列が rank 3 で
-  ヨーを独立に制御できない。本リポジトリでは実行時に gear のヨー成分を対角パターンへ補正して使用する。
+  ヨーを独立に制御できない。本リポジトリでは実行時に gear のヨー成分を対角パターン
+  （thrust1〜4 = −, +, −, +）へ補正して使用する（`drone_agent.sim.fix_yaw_gear`）。補正後は rank 4。
+- Strands Robots 経由でロードすると timestep は 0.002 s（x2.xml の 0.01 s ではない）。
+- `Robot(..., keyframe="hover")` は初期状態に反映されない（qpos z=0.1, ctrl=0 のまま）。
+- 地面は 10 m × 10 m の平面（`ground`, half-size 5 m）。
+- `model.body_inertia` は主慣性軸系の値で、機体軸とは並びが異なる。機体座標系では
+  Ixx=0.0367, Iyy=0.0254, Izz=0.0605, Ixz=−0.0021 kg·m²（`drone_agent.sim.body_inertia`）。
+  Ixz により roll と yaw がわずかに連成する。
