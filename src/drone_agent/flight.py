@@ -253,6 +253,7 @@ class FlightSession:
         self._ground = False
         self._lock = threading.Lock()
         self._fault: str | None = None
+        self._viewer_threads: list[threading.Thread] = []
         if viewer:
             self._open_viewer()
         self.reset()
@@ -261,6 +262,10 @@ class FlightSession:
 
     def close(self) -> None:
         self.robot.close_viewer()
+        # close_viewer() only signals the viewer thread; cleanup() while it is
+        # still tearing down GLFW segfaults, so wait for the thread to finish.
+        for t in self._viewer_threads:
+            t.join(timeout=5)
         self.robot.cleanup()
 
     def state(self) -> DroneState:
@@ -416,7 +421,9 @@ class FlightSession:
         return res
 
     def _open_viewer(self) -> None:
+        before = set(threading.enumerate())
         res = self.robot.open_viewer()
+        self._viewer_threads = [t for t in threading.enumerate() if t not in before]
         if res.get("status") != "success":
             raise RuntimeError(f"open_viewer failed (is a display available?): {res.get('content')}")
         # The engine syncs the viewer on every send_action; additionally make
