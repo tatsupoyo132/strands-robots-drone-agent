@@ -168,7 +168,7 @@ src/drone_agent/
   report.py      コンソール表示
 scripts/         モデル検査・符号確認・FC単体試験・Agentミッション
 logs/            実行ログ（JSONL、git管理外）
-docs/            設計・検証メモ
+docs/            設計・検証メモ（docs/design.md = 検証設計書）
 ```
 
 ## 既知の制約
