@@ -52,13 +52,13 @@ class FlightConfig:
     substeps: int = 2  # physics steps per control step (0.002 s * 2 -> 250 Hz)
     # Safety envelope (world frame, metres). Ground plane is 10 m x 10 m.
     xy_limit: float = 4.5
-    z_limit: float = 4.0
+    z_limit: float = 9.0
     abort_tilt_deg: float = 60.0
     hard_contact_speed: float = 0.5  # m/s; ground contact faster than this is a crash
     # Accepted fly_to targets: inside the envelope with margin.
     target_xy_limit: float = 4.0
     target_z_min: float = 0.2
-    target_z_max: float = 3.5
+    target_z_max: float = 8.0
     max_move_m: float = 8.0  # max straight-line distance per fly_to
     # Arrival criteria for fly_to.
     pos_tol: float = 0.1  # m
@@ -219,11 +219,14 @@ class FlightSession:
         viewer: bool = False,
         realtime: bool | None = None,
         objects: Sequence[Mapping[str, Any]] = (),
+        ground_half_size: float | None = None,
     ):
         """
         Args:
             objects: static scene objects added before the yaw gear patch
                 (see :func:`drone_agent.sim.create_sim`).
+            ground_half_size: drawn half-size of the ground plane [m]; set
+                before the viewer opens (see :func:`drone_agent.sim.create_sim`).
             viewer: open the interactive MuJoCo viewer (needs a display;
                 on WSL2 this uses WSLg). The camera follows the drone.
             realtime: pace the control loop to wall-clock time so motion is
@@ -235,7 +238,7 @@ class FlightSession:
         self.realtime = viewer if realtime is None else realtime
         # Build the whole scene before reading mj_model: add_object recompiles
         # the model, so references taken earlier would go stale.
-        self.robot = create_sim(objects=objects)
+        self.robot = create_sim(objects=objects, ground_half_size=ground_half_size)
         m, d = self.robot.mj_model, self.robot.mj_data
         self._m, self._d = m, d
         self._bid = body_id(m)
