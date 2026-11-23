@@ -19,7 +19,9 @@ from typing import Any
 import numpy as np
 from strands_robots.policies import Policy
 
+from drone_agent.avoidance import ObstacleAvoidance
 from drone_agent.controller import ControlOutput, FlightController, Setpoint
+from drone_agent.sensor import ObstacleScan
 from drone_agent.sim import ACTION_KEYS
 from drone_agent.state import DroneState, wrap_angle
 
@@ -53,6 +55,10 @@ class FlightControllerPolicy(Policy):
         self._clock = clock
         self._sp: Setpoint | None = None
         self._yaw_ref = 0.0
+        # Optional obstacle avoidance between the position and velocity loops.
+        self.avoidance: ObstacleAvoidance | None = None
+        self._scan: Callable[[np.ndarray], ObstacleScan] | None = None
+        self._avoid = False
         self.steps = 0  # get_actions calls since construction
         self.last_output: ControlOutput | None = None
         # PolicyRunner wraps exceptions raised in get_actions into a generic
@@ -61,14 +67,32 @@ class FlightControllerPolicy(Policy):
 
     # ------------------------------------------------------- session-facing
 
-    def track(self, sp: Setpoint, current_yaw: float) -> None:
-        """Track ``sp``; the yaw reference slews from ``current_yaw``."""
+    def attach_avoidance(self, avoidance: ObstacleAvoidance, scan: Callable[[np.ndarray], ObstacleScan]) -> None:
+        """Enable obstacle avoidance; ``scan(pos)`` returns a sensor reading at ``pos``."""
+        self.avoidance = avoidance
+        self._scan = scan
+
+    def track(self, sp: Setpoint, current_yaw: float, avoid: bool = False) -> None:
+        """Track ``sp``; the yaw reference slews from ``current_yaw``.
+
+        Args:
+            avoid: bend the path around obstacles (needs ``attach_avoidance``).
+        """
         self._sp = sp
         self._yaw_ref = current_yaw
+        self._avoid = avoid and self.avoidance is not None
+        if self.avoidance is not None:
+            self.avoidance.reset(sp.pos if self._avoid else None)
+
+    @property
+    def avoiding(self) -> bool:
+        """Obstacle avoidance is active for the current setpoint."""
+        return self._avoid
 
     def cut_motors(self) -> None:
         """Command zero thrust until the next ``track``."""
         self._sp = None
+        self._avoid = False
 
     def take_error(self) -> BaseException | None:
         e, self.error = self.error, None
@@ -103,7 +127,14 @@ class FlightControllerPolicy(Policy):
             self._yaw_ref += float(
                 np.clip(wrap_angle(self._sp.yaw - self._yaw_ref), -self._max_dyaw, self._max_dyaw)
             )
-            out = self.controller.update(s, replace(self._sp, yaw=self._yaw_ref), on_ground=self._ground_contact())
+            sp = replace(self._sp, yaw=self._yaw_ref)
+            vel_sp = None
+            if self._avoid:
+                av = self.avoidance
+                if av.needs_scan():
+                    av.set_scan(self._scan(s.pos))
+                vel_sp = av.filter(s.pos, self.controller.velocity_setpoint(s, sp))
+            out = self.controller.update(s, sp, on_ground=self._ground_contact(), vel_sp=vel_sp)
         except BaseException as e:
             self.error = e
             return [_ZERO_THRUST]

@@ -6,6 +6,9 @@ correction is applied before any physics step.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
+
 import mujoco
 import numpy as np
 from strands_robots import Robot
@@ -24,16 +27,44 @@ YAW_GEAR = 0.0201
 YAW_SIGNS = np.array([-1.0, 1.0, -1.0, 1.0])
 
 
-def create_sim(fix_gear: bool = True) -> Robot:
+@dataclass(frozen=True)
+class Obstacle:
+    """Static obstacle added with ``Robot.add_object``.
+
+    ``size`` is the full extent in metres (Strands Robots convention, not
+    MuJoCo half-sizes): box [x, y, z]; cylinder [diameter, 0, height].
+    ``position`` is the centre of the object.
+    """
+
+    name: str
+    shape: str
+    position: tuple[float, float, float]
+    size: tuple[float, float, float]
+    color: tuple[float, float, float, float] = (0.6, 0.6, 0.65, 1.0)
+
+    def to_dict(self) -> dict:
+        return {"name": self.name, "shape": self.shape, "position": list(self.position), "size": list(self.size)}
+
+
+def create_sim(fix_gear: bool = True, obstacles: Sequence[Obstacle] = ()) -> Robot:
     """Create the Skydio X2 simulation via Strands Robots.
 
     Args:
         fix_gear: Apply :func:`fix_yaw_gear`. Only ``scripts/inspect_model.py``
             passes ``False`` to show the uncorrected model.
+        obstacles: static objects to add to the scene.
 
+    ``add_object`` recompiles the model (new ``mj_model``) and drops the gear
+    patch, so all objects are added first and the patch is applied last.
     The patch lives on the ``MjModel`` and survives ``robot.reset()``.
     """
     robot = Robot(name=ROBOT_NAME, mode="sim")
+    for ob in obstacles:
+        res = robot.add_object(
+            ob.name, shape=ob.shape, position=list(ob.position), size=list(ob.size), color=list(ob.color), is_static=True
+        )
+        if res.get("status") != "success":
+            raise RuntimeError(f"add_object({ob.name}) failed: {res.get('content')}")
     if fix_gear:
         fix_yaw_gear(robot.mj_model)
     return robot

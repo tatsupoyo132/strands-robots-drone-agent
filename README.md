@@ -48,6 +48,9 @@ python scripts/check_signs.py
 # Flight Controller 単体試験 = 固定ルール方式（離陸→目標地点→着陸 を同一条件で3回）
 python scripts/test_controller.py --trials 3
 
+# 障害物回避の単体試験（柱・壁・2本柱のスラローム・回り込めない壁。経路の上面図 SVG を logs/ に出力）
+python scripts/test_avoidance.py [--scenario pillar wall slalom blocked] [--no-avoidance] [--viewer]
+
 # Strands Agent 経由のミッション（同じミッション・同じツールを Agent が判断して実行）
 python scripts/run_agent_mission.py --trials 3 [--model MODEL_ID] [--max-calls 20]
 ```
@@ -141,8 +144,45 @@ Agent ─ move_to ─▶ FlightSession.fly_to
 
 ヨー目標は 45°/s でスルーさせる（180° の姿勢誤差で SO(3) 誤差が 0 になる特異点を避けるため）。
 
-終了ステータス: `success` / `timeout` / `collision` / `control_error` / `out_of_bounds` / `rejected`。
-`collision`・`control_error`・`out_of_bounds` の後は `reset()` するまで操作を拒否する。
+終了ステータス: `success` / `timeout` / `obstacle_stop` / `collision` / `control_error` / `out_of_bounds` / `rejected`。
+`collision`・`control_error`・`out_of_bounds` の後は `reset()` するまで操作を拒否する（`obstacle_stop` は fault ではない）。
+
+### 障害物回避（`drone_agent.avoidance`、`drone_agent.sensor`）
+
+`move_to`（`fly_to`）の実行中は、位置 P と速度 PI の間に反応的な回避層が入り、
+直線の速度目標を障害物の周りで滑らかに曲げる。`land` では使わない。
+
+```
+v_nom  = 位置P（目標へ直線）
+v_guid = 障害物の近くで v_nom の向きを接線方向へ曲げる（回り込み）
+v_cmd  = v_nom + ローパス(v_guid − v_nom)        … 急な方向転換をしない
+       → 安全制約へ射影: 各障害物方向 u について v·u ≤ γ (d − d_safe)
+```
+
+| 項目 | 内容 | 既定値（`AvoidanceConfig`） |
+|---|---|---|
+| センサー | `mj_multiRay` で機体重心から放射状にレイを飛ばす（水平 2° 刻み × 仰角 −20/0/+20°、上下半球）。機体自身と地面は除く。最大 20 m | 50 Hz（間は自機の移動分で距離を補正） |
+| 回り込み | 影響範囲内の障害物に、距離に比例する重み w を付け、目標方向を障害物の接線方向へ曲げる。回る側は 1 回の接近ごとに決めて保持（目標寄りの側、同点なら空いている側） | 影響範囲 2.5 m、接線ゲイン 2.0、反発ゲイン 0.6 |
+| 安全層 | 障害物へ近づく速度を γ(d − d_safe) 以下に制限（CBF 型）。壁に沿った移動は妨げない。飛行範囲（±4.25 m、z 0.1〜3.75 m）も仮想の壁として扱う | d_safe 0.75 m、γ 1.2 /s |
+| 停止 | 障害物の近くで目標へ 0.1 m 以上近づけない状態が 4 s 続いたら、`obstacle_stop` を返してホバリング（fault ではない） | — |
+
+- 結果の JSON には `obstacle`（コマンド中にセンサーが捉えた最も近い障害物の距離・方位・名前）が付く。
+- 障害物が無い場所では v_cmd = v_nom で、回避なしと同じ動きになる（MVP ミッションの結果は変更前と一致）。
+- 局所的な回避なので、袋小路や長い壁の向こうの目標には届かない。その場合は `obstacle_stop` を受けて、
+  判断する側（Agent / 固定ルール）が経由点を選び直す。
+- 回避を切る場合は `FlightConfig(avoidance=AvoidanceConfig(enabled=False))`。
+- 障害物は `FlightSession(obstacles=[Obstacle(...)])` で追加する（`add_object` 後に gear 補正をかけ直す）。
+
+`scripts/test_avoidance.py` の結果（離陸後 (−3, 0) から (3, y, z) へ `move_to` 1 回）:
+
+| シナリオ | 結果 | 経路長（直線） | 最小離隔（真値） | 最大傾き |
+|---|---|---|---|---|
+| pillar（直径 0.6 m の柱が直線上） | success | 6.99 m（6.00 m） | 1.11 m | 14.4° |
+| wall（幅 2 m の壁が直線上） | success | 7.85 m（6.00 m） | 0.81 m | 14.4° |
+| slalom（左右にずれた柱 2 本） | success | 7.55 m（6.02 m） | 0.91 m | 9.8° |
+| blocked（飛行範囲を横切る壁） | obstacle_stop | — | 0.84 m | 14.4° |
+
+回避を切ると（`--no-avoidance`）4 シナリオとも `collision` になる。
 
 | 安全制約 | 値 |
 |---|---|
@@ -158,6 +198,8 @@ src/drone_agent/
   mixer.py       [T, τ] → ローター推力（飽和優先度付き）
   state.py       DroneState（型付き状態）
   controller.py  カスケード制御器（位置P → 速度PI → SO(3)姿勢PD）
+  sensor.py      レイキャスト障害物センサー（方向ごとの距離）
+  avoidance.py   反応的な障害物回避（速度目標を滑らかに曲げる＋安全制約）
   policy.py      FlightControllerPolicy（制御器を Strands Robots Policy として包む）
   flight.py      FlightSession（run_policy で fly_to / land、異常検知、排他制御）
   commands.py    DroneCommands（両方式共通の高レベルコマンド＋記録）

@@ -19,12 +19,15 @@ from enum import Enum
 import mujoco
 import numpy as np
 
+from drone_agent.avoidance import AvoidanceConfig, ObstacleAvoidance
 from drone_agent.controller import ControllerConfig, ControlOutput, FlightController, Setpoint
 from drone_agent.mixer import Mixer
 from drone_agent.policy import FlightControllerPolicy
+from drone_agent.sensor import ObstacleScan, ObstacleSensor, SensorConfig
 from drone_agent.sim import (
     ACTION_KEYS,
     ROBOT_NAME,
+    Obstacle,
     body_id,
     body_inertia,
     create_sim,
@@ -40,6 +43,8 @@ class FlightStatus(str, Enum):
     CONTROL_ERROR = "control_error"
     OUT_OF_BOUNDS = "out_of_bounds"
     REJECTED = "rejected"
+    # Avoidance could not find a way toward the target; hovering, not a fault.
+    OBSTACLE_STOP = "obstacle_stop"
 
 
 # Outcomes that block further commands until reset().
@@ -74,6 +79,9 @@ class FlightConfig:
     motor_off_s: float = 0.5
     land_timeout_s: float = 30.0
     controller: ControllerConfig = field(default_factory=ControllerConfig)
+    sensor: SensorConfig = field(default_factory=SensorConfig)
+    # Reactive obstacle avoidance during fly_to (not during land).
+    avoidance: AvoidanceConfig = field(default_factory=AvoidanceConfig)
 
 
 @dataclass(frozen=True)
@@ -85,6 +93,8 @@ class FlightResult:
     control_steps: int = 0
     max_tilt_deg: float = 0.0
     saturated_steps: int = 0
+    # Obstacle information, set only when avoidance ran during the command.
+    obstacle: dict | None = None
 
     @property
     def ok(self) -> bool:
@@ -99,7 +109,7 @@ class FlightResult:
             "control_steps": self.control_steps,
             "max_tilt_deg": round(self.max_tilt_deg, 2),
             "saturated_steps": self.saturated_steps,
-        }
+        } | ({"obstacle": self.obstacle} if self.obstacle is not None else {})
 
 
 StepCallback = Callable[[DroneState, Setpoint, ControlOutput], None]  # (state after step, commanded setpoint, control output)
@@ -193,6 +203,10 @@ class _Supervisor:
             if (fault := sess._check(s, tilt, ground, other)) is not None:
                 self.outcome = fault
                 return True
+            av = policy.avoidance if policy.avoiding else None
+            if av is not None and av.stuck:
+                self.outcome = (FlightStatus.OBSTACLE_STOP, sess._obstacle_message(av))
+                return True
             self.held = self.held + sess.dt if self.done(s, ground) else 0.0
             if self.held >= self.hold_s:
                 self.outcome = (FlightStatus.SUCCESS, self.ok_msg)
@@ -217,9 +231,11 @@ class FlightSession:
         on_step: StepCallback | None = None,
         viewer: bool = False,
         realtime: bool | None = None,
+        obstacles: tuple[Obstacle, ...] | list[Obstacle] = (),
     ):
         """
         Args:
+            obstacles: static obstacles added to the scene before flight.
             viewer: open the interactive MuJoCo viewer (needs a display;
                 on WSL2 this uses WSLg). The camera follows the drone.
             realtime: pace the control loop to wall-clock time so motion is
@@ -229,7 +245,8 @@ class FlightSession:
         self.cfg = config or FlightConfig()
         self.on_step = on_step
         self.realtime = viewer if realtime is None else realtime
-        self.robot = create_sim()
+        self.obstacles = tuple(obstacles)
+        self.robot = create_sim(obstacles=self.obstacles)
         m, d = self.robot.mj_model, self.robot.mj_data
         self._m, self._d = m, d
         self._bid = body_id(m)
@@ -243,7 +260,10 @@ class FlightSession:
         ranges = self.robot.actuator_ranges(ROBOT_NAME)
         f_min = max(ranges[k][0] for k in ACTION_KEYS)
         f_max = min(ranges[k][1] for k in ACTION_KEYS)
-        mixer = Mixer(wrench_matrix(m, d), float(f_min), float(f_max))
+        A = wrench_matrix(m, d)
+        if np.linalg.matrix_rank(A) != 4:
+            raise RuntimeError("thrust -> wrench map is not rank 4 (yaw gear patch missing?)")
+        mixer = Mixer(A, float(f_min), float(f_max))
         self.dt = m.opt.timestep * self.cfg.substeps
         self.controller = FlightController(
             mixer, float(m.body_subtreemass[self._bid]), body_inertia(m), self.dt, self.cfg.controller
@@ -257,6 +277,12 @@ class FlightSession:
             ground_contact=lambda: self._ground,
             clock=lambda: float(self._d.time),
         )
+        self.sensor = ObstacleSensor(m, d, exclude_body=self._root, ignore_geoms=(self._ground_gid,), config=self.cfg.sensor)
+        if self.cfg.avoidance.enabled:
+            c = self.cfg
+            # Fence a little outside the accepted targets and inside the abort envelope.
+            fence = (c.target_xy_limit + 0.25, c.target_z_min - 0.1, c.target_z_max + 0.25)
+            self.policy.attach_avoidance(ObstacleAvoidance(c.avoidance, self.dt, fence), self.sensor.scan)
         self._ground = False
         self._lock = threading.Lock()
         self._fault: str | None = None
@@ -285,6 +311,11 @@ class FlightSession:
             raise RuntimeError(f"get_robot_state failed: {res.get('content')}")
         payload = next(b["json"] for b in res["content"] if "json" in b)
         return DroneState.from_robot_state(payload["base"], float(self._d.time))
+
+    def scan_obstacles(self) -> ObstacleScan:
+        """Obstacle sensor reading at the drone's current position."""
+        with self.robot._lock:
+            return self.sensor.scan(self._d.qpos[0:3])
 
     def on_ground(self) -> bool:
         """True if the drone is touching the ground plane."""
@@ -357,7 +388,7 @@ class FlightSession:
             yaw_err = abs(wrap_angle(s.rpy[2] - yaw))
             return np.linalg.norm(s.pos - sp.pos) < tol and np.linalg.norm(s.vel) < vtol and yaw_err < ytol
 
-        return self._run(sp, arrived, self.cfg.settle_s, timeout, "reached target")
+        return self._run(sp, arrived, self.cfg.settle_s, timeout, "reached target", avoid=self.cfg.avoidance.enabled)
 
     @_command
     def land(self, timeout_s: float | None = None) -> FlightResult:
@@ -398,11 +429,16 @@ class FlightSession:
         hold_s: float,
         timeout_s: float,
         ok_msg: str,
+        avoid: bool = False,
     ) -> FlightResult:
-        """Track ``sp`` with the policy until ``done`` holds for ``hold_s``, a fault, or timeout."""
+        """Track ``sp`` with the policy until ``done`` holds for ``hold_s``, a fault, or timeout.
+
+        With ``avoid`` the path bends around obstacles, and the command ends
+        with ``obstacle_stop`` if the avoidance layer stops making progress.
+        """
         s0 = self.state()
         self._ground = self._contacts()[0]
-        self.policy.track(sp, current_yaw=float(s0.rpy[2]))
+        self.policy.track(sp, current_yaw=float(s0.rpy[2]), avoid=avoid)
         sup = _Supervisor(self, sp, done, hold_s, ok_msg, s0)
         n_steps = max(1, math.ceil(timeout_s / self.dt - 1e-9))
         self._run_policy(n_steps, stop_when=sup, instruction=ok_msg)
@@ -410,7 +446,31 @@ class FlightSession:
             raise sup.error
         status, msg = sup.outcome or (FlightStatus.TIMEOUT, f"not done within {timeout_s} s")
         s = sup.state
-        return FlightResult(status, msg, s, s.time - s0.time, sup.steps, float(np.degrees(sup.max_tilt)), sup.saturated)
+        obstacle = self._obstacle_info(self.policy.avoidance) if self.policy.avoiding else None
+        return FlightResult(
+            status, msg, s, s.time - s0.time, sup.steps, float(np.degrees(sup.max_tilt)), sup.saturated, obstacle
+        )
+
+    def _obstacle_info(self, av: ObstacleAvoidance) -> dict:
+        """Closest obstacle the sensor saw during the command (bearing in world frame)."""
+        if av.closest is None:
+            return {"min_distance_m": None}
+        dist, u, gid = av.closest
+        return {
+            "min_distance_m": round(dist, 3),
+            "bearing_deg": round(float(np.degrees(np.arctan2(u[1], u[0]))), 1),
+            "elevation_deg": round(float(np.degrees(np.arcsin(np.clip(u[2], -1, 1)))), 1),
+            "name": mujoco.mj_id2name(self._m, mujoco.mjtObj.mjOBJ_GEOM, gid) or f"geom{gid}",
+        }
+
+    def _obstacle_message(self, av: ObstacleAvoidance) -> str:
+        scan = av.last_scan
+        d, u, _ = scan.nearest() if scan is not None else (float("inf"), None, -1)
+        if u is None:
+            return "stopped: no progress toward target around obstacles"
+        bearing = np.degrees(np.arctan2(u[1], u[0]))
+        return f"stopped: no way around obstacle {d:.2f} m away (bearing {bearing:.0f} deg); hovering"
+
 
     def _run_policy(self, n_steps: int, stop_when: Callable | None, instruction: str) -> dict:
         """Run the flight controller policy through Strands Robots for at most ``n_steps`` control steps."""

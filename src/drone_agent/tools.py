@@ -21,6 +21,17 @@ def _result(payload: dict) -> dict:
 def make_tools(commands: DroneCommands) -> list:
     c = commands.session.cfg
     x, y = commands.start_xy
+    if c.avoidance.enabled:
+        avoid_doc = (
+            "The drone automatically curves around obstacles on the way, keeping at least "
+            f"{c.avoidance.safe_dist_m} m from them. If it cannot find a way around, it stops and "
+            'hovers with status "obstacle_stop" (not a fault): choose an intermediate waypoint '
+            "around the obstacle and try again."
+        )
+        statuses = '"obstacle_stop", "timeout", "collision", "control_error", "out_of_bounds"'
+    else:
+        avoid_doc = "The drone flies in a straight line and does not avoid obstacles."
+        statuses = '"timeout", "collision", "control_error", "out_of_bounds"'
 
     def get_drone_state() -> dict:
         """Get the drone's current state.
@@ -39,8 +50,9 @@ def make_tools(commands: DroneCommands) -> list:
         Also used to take off: from the ground, move_to the same x, y with z > 0.
         Blocks until the drone has settled at the target or the command fails.
         One move may cover at most {c.max_move_m} m.
-        Returns status "success" when settled within {c.pos_tol} m; otherwise "timeout",
-        "collision", "control_error", "out_of_bounds" or "rejected" with a message.
+        {avoid_doc}
+        Returns status "success" when settled within {c.pos_tol} m; otherwise {statuses}
+        or "rejected" with a message.
 
         Args:
             x: Target x in metres, within [-{c.target_xy_limit}, {c.target_xy_limit}].

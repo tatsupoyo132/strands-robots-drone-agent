@@ -85,23 +85,37 @@ class FlightController:
         self._i_vel[:] = 0.0
         self._last_saturated = False
 
-    def update(self, s: DroneState, sp: Setpoint, on_ground: bool = False) -> ControlOutput:
+    def limit_velocity(self, v: np.ndarray, sp: Setpoint) -> np.ndarray:
+        """Clamp a world velocity setpoint to the horizontal / climb / descent limits."""
+        c = self.cfg
+        v = np.array(v, dtype=float)
+        n_xy = np.linalg.norm(v[:2])
+        if n_xy > c.v_max_xy:
+            v[:2] *= c.v_max_xy / n_xy
+        v_down = c.v_max_down if sp.v_max_down is None else sp.v_max_down
+        v[2] = np.clip(v[2], -v_down, c.v_max_up)
+        return v
+
+    def velocity_setpoint(self, s: DroneState, sp: Setpoint) -> np.ndarray:
+        """Position P loop: velocity toward ``sp.pos`` with speed limits (a straight line)."""
+        return self.limit_velocity(self.cfg.kp_pos * (sp.pos - s.pos), sp)
+
+    def update(
+        self, s: DroneState, sp: Setpoint, on_ground: bool = False, vel_sp: np.ndarray | None = None
+    ) -> ControlOutput:
         """Compute rotor thrusts.
 
         Args:
             on_ground: the drone is touching the ground. Together with mixer
                 saturation on the previous step, this freezes the velocity
                 integrator (anti-windup).
+            vel_sp: velocity setpoint that replaces the position loop output
+                (e.g. after obstacle avoidance). Speed limits still apply.
         """
         c = self.cfg
 
         # Position -> velocity setpoint with speed limits.
-        v_sp = c.kp_pos * (sp.pos - s.pos)
-        n_xy = np.linalg.norm(v_sp[:2])
-        if n_xy > c.v_max_xy:
-            v_sp[:2] *= c.v_max_xy / n_xy
-        v_down = c.v_max_down if sp.v_max_down is None else sp.v_max_down
-        v_sp[2] = np.clip(v_sp[2], -v_down, c.v_max_up)
+        v_sp = self.velocity_setpoint(s, sp) if vel_sp is None else self.limit_velocity(vel_sp, sp)
 
         # Velocity -> acceleration (PI with clamped integral).
         e_v = v_sp - s.vel
