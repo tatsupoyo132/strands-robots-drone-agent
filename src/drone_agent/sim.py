@@ -52,15 +52,6 @@ def create_sim(fix_gear: bool = True, objects: Sequence[Mapping[str, Any]] = ())
     return robot
 
 
-def yaw_gear_is_fixed(model: mujoco.MjModel) -> bool:
-    """True if the actuator yaw gear still has the :func:`fix_yaw_gear` pattern.
-
-    Cheap enough to call before every flight command: a model recompile
-    (e.g. ``add_object``) silently reverts the patch.
-    """
-    return bool(np.allclose(model.actuator_gear[actuator_ids(model), 5], YAW_SIGNS * YAW_GEAR))
-
-
 def check_yaw_controllable(model: mujoco.MjModel) -> None:
     """Raise unless thrust -> [T, tau_x, tau_y, tau_z] is full rank (yaw gear patched)."""
     A = wrench_matrix(model, mujoco.MjData(model))

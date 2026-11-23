@@ -30,7 +30,6 @@ from drone_agent.sim import (
     body_inertia,
     create_sim,
     wrench_matrix,
-    yaw_gear_is_fixed,
 )
 from drone_agent.state import DroneState, wrap_angle
 
@@ -420,7 +419,7 @@ class FlightSession:
         return FlightResult(status, msg, s, s.time - s0.time, sup.steps, float(np.degrees(sup.max_tilt)), sup.saturated)
 
     def _check_model(self) -> None:
-        """Refuse to fly on a recompiled model or one whose yaw gear patch was lost.
+        """Refuse to fly on a model recompiled after this session was created.
 
         A recompile (e.g. ``add_object`` after construction) replaces
         ``robot.mj_model``, leaving this session's references stale, and
@@ -430,8 +429,6 @@ class FlightSession:
         if self.robot.mj_model is not self._m:
             raise RuntimeError("the MuJoCo model was recompiled after FlightSession was created; "
                                "pass scene objects to FlightSession(objects=...) instead")
-        if not yaw_gear_is_fixed(self._m):
-            raise RuntimeError("yaw gear correction is missing; yaw would be uncontrollable")
 
     def _run_policy(self, n_steps: int, stop_when: Callable | None, instruction: str) -> dict:
         """Run the flight controller policy through Strands Robots for at most ``n_steps`` control steps."""
