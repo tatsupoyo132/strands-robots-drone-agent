@@ -23,8 +23,8 @@ from drone_agent.controller import ControllerConfig, ControlOutput, FlightContro
 from drone_agent.mixer import Mixer
 from drone_agent.policy import FlightControllerPolicy
 from drone_agent.sim import (
+    ACTION_KEYS,
     ROBOT_NAME,
-    actuator_ids,
     body_id,
     body_inertia,
     create_sim,
@@ -102,7 +102,7 @@ class FlightResult:
         }
 
 
-StepCallback = Callable[[DroneState, Setpoint, ControlOutput], None]  # (state after step, ramped setpoint, control output)
+StepCallback = Callable[[DroneState, Setpoint, ControlOutput], None]  # (state after step, commanded setpoint, control output)
 
 
 def _command(method):
@@ -235,8 +235,15 @@ class FlightSession:
         self._bid = body_id(m)
         self._root = m.body_rootid[self._bid]
         self._ground_gid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, "ground")
-        lo, hi = m.actuator_ctrlrange[actuator_ids(m)].T
-        mixer = Mixer(wrench_matrix(m, d), float(lo.max()), float(hi.min()))
+        # The policy emits thrusts in ACTION_KEYS order (= wrench_matrix columns),
+        # so the robot's action keys must match it exactly; fail fast otherwise.
+        keys = tuple(self.robot.robot_action_keys(ROBOT_NAME))
+        if keys != ACTION_KEYS:
+            raise RuntimeError(f"expected action keys {ACTION_KEYS}, robot has {keys}")
+        ranges = self.robot.actuator_ranges(ROBOT_NAME)
+        f_min = max(ranges[k][0] for k in ACTION_KEYS)
+        f_max = min(ranges[k][1] for k in ACTION_KEYS)
+        mixer = Mixer(wrench_matrix(m, d), float(f_min), float(f_max))
         self.dt = m.opt.timestep * self.cfg.substeps
         self.controller = FlightController(
             mixer, float(m.body_subtreemass[self._bid]), body_inertia(m), self.dt, self.cfg.controller
@@ -269,10 +276,15 @@ class FlightSession:
         self.robot.cleanup()
 
     def state(self) -> DroneState:
-        # The engine lock (held by send_action around each mj_step) gives a
-        # consistent snapshot even while a command runs on another thread.
-        with self.robot._lock:
-            return DroneState.from_mujoco(self._d)
+        # get_robot_state() reads the base pose and velocities in one engine
+        # critical section, so they stay consistent even while a command runs
+        # on another thread. Its json carries no sim time, so time is read
+        # separately and may lag by one physics step in that concurrent case.
+        res = self.robot.get_robot_state(ROBOT_NAME)
+        if res.get("status") != "success":
+            raise RuntimeError(f"get_robot_state failed: {res.get('content')}")
+        payload = next(b["json"] for b in res["content"] if "json" in b)
+        return DroneState.from_robot_state(payload["base"], float(self._d.time))
 
     def on_ground(self) -> bool:
         """True if the drone is touching the ground plane."""

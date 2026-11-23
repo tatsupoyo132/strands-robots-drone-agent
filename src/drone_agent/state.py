@@ -55,6 +55,21 @@ class DroneState:
             ang_vel=np.asarray(obs["base_ang_vel"], dtype=float),
         )
 
+    @classmethod
+    def from_robot_state(cls, base: dict, time: float) -> DroneState:
+        """From the ``base`` entry of ``robot.get_robot_state()``'s json payload.
+
+        ``linear_velocity`` is world frame and ``angular_velocity`` body frame
+        (the free-joint qvel), matching :meth:`from_mujoco`.
+        """
+        return cls(
+            time=float(time),
+            pos=np.asarray(base["position"], dtype=float),
+            quat=np.asarray(base["quaternion"], dtype=float),
+            vel=np.asarray(base["linear_velocity"], dtype=float),
+            ang_vel=np.asarray(base["angular_velocity"], dtype=float),
+        )
+
     @property
     def rotation(self) -> np.ndarray:
         """3x3 rotation matrix, body -> world."""

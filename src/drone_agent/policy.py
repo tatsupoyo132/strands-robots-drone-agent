@@ -53,7 +53,6 @@ class FlightControllerPolicy(Policy):
         self._clock = clock
         self._sp: Setpoint | None = None
         self._yaw_ref = 0.0
-        self._state_keys: list[str] | None = None
         self.steps = 0  # get_actions calls since construction
         self.last_output: ControlOutput | None = None
         # PolicyRunner wraps exceptions raised in get_actions into a generic
@@ -86,9 +85,9 @@ class FlightControllerPolicy(Policy):
         return False
 
     def set_robot_state_keys(self, robot_state_keys: list[str]) -> None:
-        # SimEngine.run_policy swallows exceptions raised here, so the keys
-        # are only recorded and validated on the first get_actions call.
-        self._state_keys = list(robot_state_keys)
+        # Nothing to bind: FlightSession checks robot_action_keys() == ACTION_KEYS
+        # once at construction, before any rollout.
+        pass
 
     def get_actions(self, observation_dict: dict[str, Any], instruction: str, **kwargs: Any) -> list[dict]:  # type: ignore[override]
         # Synchronous on purpose: PolicyRunner accepts a plain return value,
@@ -98,8 +97,6 @@ class FlightControllerPolicy(Policy):
         if self.error is not None:
             return [_ZERO_THRUST]
         try:
-            if self._state_keys is not None and set(self._state_keys) != set(ACTION_KEYS):
-                raise ValueError(f"expected actuator keys {ACTION_KEYS}, got {self._state_keys}")
             if self._sp is None:
                 return [_ZERO_THRUST]
             s = DroneState.from_observation(observation_dict, self._clock())
