@@ -102,7 +102,7 @@ class FlightResult:
         }
 
 
-StepCallback = Callable[[DroneState, Setpoint, ControlOutput], None]  # (state after step, ramped setpoint, control output)
+StepCallback = Callable[[DroneState, Setpoint, ControlOutput], None]  # (state after step, commanded setpoint, control output)
 
 
 def _command(method):
