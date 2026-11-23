@@ -39,15 +39,14 @@ def make_tools(commands: DroneCommands) -> list:
         Also used to take off: from the ground, move_to the same x, y with z > 0.
         Blocks until the drone has settled at the target or the command fails.
         One move may cover at most {c.max_move_m} m.
+        Returns status "success" when settled within {c.pos_tol} m; otherwise "timeout",
+        "collision", "control_error", "out_of_bounds" or "rejected" with a message.
 
         Args:
             x: Target x in metres, within [-{c.target_xy_limit}, {c.target_xy_limit}].
             y: Target y in metres, within [-{c.target_xy_limit}, {c.target_xy_limit}].
             z: Target altitude in metres, within [{c.target_z_min}, {c.target_z_max}].
             yaw_deg: Target heading in degrees (0 = facing +x).
-
-        Returns status "success" when settled within {c.pos_tol} m; otherwise "timeout",
-        "collision", "control_error", "out_of_bounds" or "rejected" with a message.
         """
 
     def land() -> dict:
