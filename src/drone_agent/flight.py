@@ -12,9 +12,10 @@ from __future__ import annotations
 import functools
 import math
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
 import mujoco
 import numpy as np
@@ -29,6 +30,7 @@ from drone_agent.sim import (
     body_inertia,
     create_sim,
     wrench_matrix,
+    yaw_gear_is_fixed,
 )
 from drone_agent.state import DroneState, wrap_angle
 
@@ -217,9 +219,12 @@ class FlightSession:
         on_step: StepCallback | None = None,
         viewer: bool = False,
         realtime: bool | None = None,
+        objects: Sequence[Mapping[str, Any]] = (),
     ):
         """
         Args:
+            objects: static scene objects added before the yaw gear patch
+                (see :func:`drone_agent.sim.create_sim`).
             viewer: open the interactive MuJoCo viewer (needs a display;
                 on WSL2 this uses WSLg). The camera follows the drone.
             realtime: pace the control loop to wall-clock time so motion is
@@ -229,7 +234,9 @@ class FlightSession:
         self.cfg = config or FlightConfig()
         self.on_step = on_step
         self.realtime = viewer if realtime is None else realtime
-        self.robot = create_sim()
+        # Build the whole scene before reading mj_model: add_object recompiles
+        # the model, so references taken earlier would go stale.
+        self.robot = create_sim(objects=objects)
         m, d = self.robot.mj_model, self.robot.mj_data
         self._m, self._d = m, d
         self._bid = body_id(m)
@@ -412,8 +419,23 @@ class FlightSession:
         s = sup.state
         return FlightResult(status, msg, s, s.time - s0.time, sup.steps, float(np.degrees(sup.max_tilt)), sup.saturated)
 
+    def _check_model(self) -> None:
+        """Refuse to fly on a recompiled model or one whose yaw gear patch was lost.
+
+        A recompile (e.g. ``add_object`` after construction) replaces
+        ``robot.mj_model``, leaving this session's references stale, and
+        reverts the yaw gear patch, leaving yaw uncontrollable without any
+        other error. Scene objects must be passed to the constructor instead.
+        """
+        if self.robot.mj_model is not self._m:
+            raise RuntimeError("the MuJoCo model was recompiled after FlightSession was created; "
+                               "pass scene objects to FlightSession(objects=...) instead")
+        if not yaw_gear_is_fixed(self._m):
+            raise RuntimeError("yaw gear correction is missing; yaw would be uncontrollable")
+
     def _run_policy(self, n_steps: int, stop_when: Callable | None, instruction: str) -> dict:
         """Run the flight controller policy through Strands Robots for at most ``n_steps`` control steps."""
+        self._check_model()
         res = self.robot.run_policy(
             robot_name=ROBOT_NAME,
             policy_object=self.policy,

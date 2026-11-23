@@ -1636,6 +1636,20 @@ robot.add_object("pillar1", shape="cylinder", position=[2, 0, 3],
 
 -b の位置は seed ごとに違うので、試行ごとに環境を作り直す（`remove_object` で入れ替えるとモデルが作り直されて 3. が必要になるため、作り直しのほうが単純）。
 
+**補正が消えたまま飛ばないための確認**（実装済み）: `FlightSession` は飛行系コマンドの前に毎回、
+`robot.mj_model` が作成時と同じオブジェクトか、gear のヨー成分が補正後の値か（`yaw_gear_is_fixed`）を確認し、違えばエラーにする。
+後から `add_object` などでモデルが作り直されても、ヨーを制御できないまま黙って飛ぶことはない。
+
+#### 検討して採用しなかった方法（2026-11-23 に確認）
+
+| 方法 | 結果 | 採用しない理由 |
+|---|---|---|
+| ワールド全体の XML を `robot.load_scene(...)` で読み込む | 読み込めるが「dropped robot(s) ['skydio_x2']」となり、`robot_action_keys`・`get_robot_state` がエラーになる。timestep が 0.01 s に戻り、actuator 名から `skydio_x2/` が外れる | Strands Robots のロボットとしての API（`run_policy` など）が使えなくなる |
+| `mujoco.MjModel.from_xml_path(...)` で読み込む | MuJoCo としては読み込める | Strands Robots の `Robot` に登録されないため、`run_policy`・`get_robot_state` などが使えず、制御ループを自前で書くことになる。作ったモデルを差し込む関数は非公開（`scene_ops.install_compiled_model`） |
+| 補正済みの X2 の XML を `Robot(..., urdf_path=...)` で読み込む | ロボットの登録・timestep 0.002 s・補正とも保たれ、`add_object` の後も補正が消えない。環境の geom を同じ XML に書くこともできる（名前に `skydio_x2/` が付き、world に属する） | 動作はするが、Menagerie の XML のコピーと LICENSE（Apache-2.0）の同梱・改変の明記が必要になる。関数での補正と上の確認で十分に安全なので、ファイル管理を増やさない方を選んだ |
+
+環境（建物・障害物）は、XML に書かずに `add_object` で Python から追加する。判断する側に渡す地図（ミッション仕様、§2.2）と物理の環境を、同じデータから作って食い違いを防ぐため。
+
 #### 地面と飛行範囲
 
 - MuJoCo の平面（`ground`）は、**衝突判定の上では無限に広い**。geom の大きさ（今は 5 m × 5 m の半分の長さ）は描画にしか使われない。
@@ -1773,4 +1787,5 @@ tests/                （新規）Bedrock を使わない単体テスト
 | 2026-11-23 | §7 比較実験計画を作成。seed 1001〜1010 の固定一覧でペア比較、Rule は 10 回・Agent は 5 回（最大 10 回）、制限時間と呼び出し上限は Rule-R0 の実測から決める | Bedrock の呼び出しを抑えつつ、Notion の「最低 5 試行」を満たすため |
 | 2026-11-23 | Agent のモデルを固定せず、必要に応じて変える方針に変更（モデルごとに別条件） | 利用者の判断。モデルの優劣は主張しない（§0） |
 | 2026-11-23 | §8 実装方針を作成。`add_object` でモデルが作り直され gear 補正が戻ることを確認し、物体追加後に補正をかけ直す方針にした | 補正が戻るとヨーを制御できなくなるため |
+| 2026-11-23 | gear 補正は関数（`fix_yaw_gear`）で続け、飛行系コマンドの前に毎回モデルの作り直しと補正の有無を確認することにした。`load_scene`・`MjModel.from_xml_path`・`urdf_path` も検討した（§8.1） | XML のコピーとライセンス管理を増やさずに、補正が消えたまま飛ぶ事故を防ぐため |
 | 2026-11-23 | `reset_simulation` を判断する側のツールから外し、fault でミッション終了とする。Rule-R1 の「fault なら reset してやり直す」も削除。§4 の reset ペナルティ（30 s）案も削除 | 実機に対応する操作が無いため（衝突した機体を瞬時に戻せない）。やり直せると衝突を避ける計画が評価されにくいため。Notion の「4 ツール（reset_simulation を含む）」からの変更 |
