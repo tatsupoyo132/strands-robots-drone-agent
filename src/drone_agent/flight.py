@@ -12,9 +12,10 @@ from __future__ import annotations
 import functools
 import math
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
+from typing import Any
 
 import mujoco
 import numpy as np
@@ -51,13 +52,13 @@ class FlightConfig:
     substeps: int = 2  # physics steps per control step (0.002 s * 2 -> 250 Hz)
     # Safety envelope (world frame, metres). Ground plane is 10 m x 10 m.
     xy_limit: float = 4.5
-    z_limit: float = 4.0
+    z_limit: float = 9.0
     abort_tilt_deg: float = 60.0
     hard_contact_speed: float = 0.5  # m/s; ground contact faster than this is a crash
     # Accepted fly_to targets: inside the envelope with margin.
     target_xy_limit: float = 4.0
     target_z_min: float = 0.2
-    target_z_max: float = 3.5
+    target_z_max: float = 8.0
     max_move_m: float = 8.0  # max straight-line distance per fly_to
     # Arrival criteria for fly_to.
     pos_tol: float = 0.1  # m
@@ -217,9 +218,15 @@ class FlightSession:
         on_step: StepCallback | None = None,
         viewer: bool = False,
         realtime: bool | None = None,
+        objects: Sequence[Mapping[str, Any]] = (),
+        ground_half_size: float | None = None,
     ):
         """
         Args:
+            objects: static scene objects added before the yaw gear patch
+                (see :func:`drone_agent.sim.create_sim`).
+            ground_half_size: drawn half-size of the ground plane [m]; set
+                before the viewer opens (see :func:`drone_agent.sim.create_sim`).
             viewer: open the interactive MuJoCo viewer (needs a display;
                 on WSL2 this uses WSLg). The camera follows the drone.
             realtime: pace the control loop to wall-clock time so motion is
@@ -229,7 +236,9 @@ class FlightSession:
         self.cfg = config or FlightConfig()
         self.on_step = on_step
         self.realtime = viewer if realtime is None else realtime
-        self.robot = create_sim()
+        # Build the whole scene before reading mj_model: add_object recompiles
+        # the model, so references taken earlier would go stale.
+        self.robot = create_sim(objects=objects, ground_half_size=ground_half_size)
         m, d = self.robot.mj_model, self.robot.mj_data
         self._m, self._d = m, d
         self._bid = body_id(m)
@@ -412,8 +421,21 @@ class FlightSession:
         s = sup.state
         return FlightResult(status, msg, s, s.time - s0.time, sup.steps, float(np.degrees(sup.max_tilt)), sup.saturated)
 
+    def _check_model(self) -> None:
+        """Refuse to fly on a model recompiled after this session was created.
+
+        A recompile (e.g. ``add_object`` after construction) replaces
+        ``robot.mj_model``, leaving this session's references stale, and
+        reverts the yaw gear patch, leaving yaw uncontrollable without any
+        other error. Scene objects must be passed to the constructor instead.
+        """
+        if self.robot.mj_model is not self._m:
+            raise RuntimeError("the MuJoCo model was recompiled after FlightSession was created; "
+                               "pass scene objects to FlightSession(objects=...) instead")
+
     def _run_policy(self, n_steps: int, stop_when: Callable | None, instruction: str) -> dict:
         """Run the flight controller policy through Strands Robots for at most ``n_steps`` control steps."""
+        self._check_model()
         res = self.robot.run_policy(
             robot_name=ROBOT_NAME,
             policy_object=self.policy,
