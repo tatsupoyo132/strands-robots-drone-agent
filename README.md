@@ -146,8 +146,8 @@ Agent ─ move_to ─▶ FlightSession.fly_to
 
 | 安全制約 | 値 |
 |---|---|
-| 目標座標 | \|x\|,\|y\| ≤ 4.0 m、0.2 ≤ z ≤ 8.0 m、1回の移動 ≤ 8.0 m |
-| 中断条件 | \|x\|,\|y\| > 4.5 m、z > 9.0 m、傾き > 60°、地面以外との接触、0.5 m/s 超での接地 |
+| 目標座標 | \|x\|,\|y\| ≤ 12.0 m、0.2 ≤ z ≤ 8.0 m、1回の移動 ≤ 8.0 m |
+| 中断条件 | \|x\|,\|y\| > 12.5 m、z > 9.0 m、傾き > 60°、地面以外との接触、0.5 m/s 超での接地 |
 | 到達判定 | 位置誤差 < 0.1 m、速度 < 0.15 m/s、ヨー誤差 < 5° を 0.5 s 維持 |
 
 ## ディレクトリ
@@ -179,7 +179,7 @@ docs/            設計・検証メモ
   （thrust1〜4 = −, +, −, +）へ補正して使用する（`drone_agent.sim.fix_yaw_gear`）。補正後は rank 4。
 - Strands Robots 経由でロードすると timestep は 0.002 s（x2.xml の 0.01 s ではない）。
 - `Robot(..., keyframe="hover")` は初期状態に反映されない（qpos z=0.1, ctrl=0 のまま）。
-- 地面は 10 m × 10 m の平面（`ground`, half-size 5 m）。
+- 地面はモデル上 10 m × 10 m の平面（`ground`, half-size 5 m）。MuJoCo の平面は衝突判定上は無限に広く、大きさは描画だけに効く。`FlightSession` は既定で 30 m × 30 m に描画する（`ground_half_size=15.0`、ビューアを開く前に設定）。
 - `model.body_inertia` は主慣性軸系の値で、機体軸とは並びが異なる。機体座標系では
   Ixx=0.0367, Iyy=0.0254, Izz=0.0605, Ixz=−0.0021 kg·m²（`drone_agent.sim.body_inertia`）。
   Ixz により roll と yaw がわずかに連成する。
