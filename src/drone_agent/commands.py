@@ -41,15 +41,17 @@ class DroneCommands:
     def get_drone_state(self) -> dict:
         return self._call("get_drone_state", {}, self._state_payload)
 
-    def move_to(self, x: float, y: float, z: float, yaw_deg: float = 0.0) -> dict:
+    def move_to(self, x: float, y: float, z: float, yaw_deg: float | None = None, hold_s: float = 0.0) -> dict:
         def run() -> dict:
-            try:
-                yaw = math.radians(float(yaw_deg))
-            except (TypeError, ValueError):
-                yaw = float("nan")  # rejected by fly_to with a reason
-            return self.session.fly_to((x, y, z), yaw=yaw).to_dict()
+            yaw = None
+            if yaw_deg is not None:
+                try:
+                    yaw = math.radians(float(yaw_deg))
+                except (TypeError, ValueError):
+                    yaw = float("nan")  # rejected by fly_to with a reason
+            return self.session.fly_to((x, y, z), yaw=yaw, hold_s=hold_s).to_dict()
 
-        return self._call("move_to", {"x": x, "y": y, "z": z, "yaw_deg": yaw_deg}, run)
+        return self._call("move_to", {"x": x, "y": y, "z": z, "yaw_deg": yaw_deg, "hold_s": hold_s}, run)
 
     def land(self) -> dict:
         return self._call("land", {}, lambda: self.session.land().to_dict())

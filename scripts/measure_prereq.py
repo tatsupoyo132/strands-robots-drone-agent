@@ -8,10 +8,12 @@ from the origin. No Bedrock calls; no obstacles (empty scene).
 Checks implemented so far (more are added with later stages):
     2-1  long moves (6, 7, 8 m) at 2 m altitude
     2-2  the four corners (+-11, +-11) of the flight area
+    2-3  one long diagonal move across the area (28 m, no per-move limit)
     3-1  ten waypoints in a row, alternating 2.0 / 3.0 m altitude
     3-2  high altitude: 2.5-3.0 m and 6.5-8.0 m, climbing, cruising, descending
+    4    turning in place and while moving, holding (move_to yaw / hold_s)
 
-Usage: python scripts/measure_prereq.py [--checks 2-1,2-2,3-1,3-2] [--viewer]
+Usage: python scripts/measure_prereq.py [--checks 2-1,2-2,2-3,3-1,3-2,4] [--viewer]
 Exit code 0 if every selected check passes.
 """
 
@@ -29,6 +31,8 @@ from drone_agent.flight import FlightConfig, FlightResult, FlightSession, Flight
 from drone_agent.logger import RunLogger
 
 Point = tuple[float, float, float]
+# A waypoint: (x, y, z) or (x, y, z, yaw_deg, hold_s); yaw_deg None keeps the heading.
+Waypoint = tuple
 
 
 @dataclass(frozen=True)
@@ -36,7 +40,7 @@ class Check:
     key: str
     title: str
     start_xy: tuple[float, float]
-    waypoints: tuple[Point, ...]  # flown with fly_to in order, then land()
+    waypoints: tuple[Waypoint, ...]  # flown with fly_to in order, then land()
 
 
 def _corners() -> tuple[Point, ...]:
@@ -61,6 +65,7 @@ CHECKS = (
         ((-4.0, -4.0, 2.0), (2.0, -4.0, 2.0), (2.0, 3.0, 2.0), (-6.0, 3.0, 2.0)),
     ),
     Check("2-2", "corners of the flight area (+-11, +-11)", (0.0, 0.0), _corners()),
+    Check("2-3", "one 28 m diagonal move across the area", (-10.0, -10.0), ((-10.0, -10.0, 2.0), (10.0, 10.0, 2.0))),
     Check(
         "3-1",
         "ten waypoints, alternating 2.0 / 3.0 m",
@@ -75,6 +80,19 @@ CHECKS = (
         "high altitude 2.5-3.0 m and 6.5-8.0 m",
         (0.0, 0.0),
         ((0.0, 0.0, 2.5), (3.0, 0.0, 3.0), (3.0, 0.0, 8.0), (3.0, 4.0, 7.0), (-3.0, 4.0, 6.5), (-3.0, 4.0, 2.5)),
+    ),
+    Check(
+        "4",
+        "turning in place and while moving, holding",
+        (0.0, 0.0),
+        (
+            (0.0, 0.0, 2.0),
+            (0.0, 0.0, 2.0, 90.0, 3.0),  # turn 90 deg in place, hold 3 s
+            (0.0, 0.0, 2.0, -90.0, 0.0),  # turn 180 deg in place
+            (6.0, 0.0, 2.0, 0.0, 0.0),  # move 6 m while turning 90 deg
+            (6.0, 0.0, 2.0, 180.0, 5.0),  # turn 180 deg in place, hold 5 s
+            (0.0, 0.0, 3.0, None, 0.0),  # move keeping the heading (180 deg)
+        ),
     ),
 )
 
@@ -97,8 +115,12 @@ def run_check(session: FlightSession, check: Check) -> tuple[bool, list[dict], s
     session.on_step = on_step
 
     rows: list[dict] = []
-    commands: list[tuple[str, Point | None, Callable[[], FlightResult]]] = [
-        ("fly_to", p, (lambda p=p: session.fly_to(p))) for p in check.waypoints
+    def fly(w: Waypoint) -> FlightResult:
+        yaw_deg, hold = (w[3], w[4]) if len(w) == 5 else (None, 0.0)
+        return session.fly_to(w[:3], yaw=None if yaw_deg is None else np.radians(yaw_deg), hold_s=hold)
+
+    commands: list[tuple[str, Waypoint | None, Callable[[], FlightResult]]] = [
+        ("fly_to", w, (lambda w=w: fly(w))) for w in check.waypoints
     ]
     commands.append(("land", None, session.land))
     passed = True
@@ -108,10 +130,18 @@ def run_check(session: FlightSession, check: Check) -> tuple[bool, list[dict], s
         r = run()
         wall = time.perf_counter() - t0
         pos = r.final_state.pos
-        err = float(np.linalg.norm(pos - np.asarray(target))) if target is not None else None
+        err = float(np.linalg.norm(pos - np.asarray(target[:3]))) if target is not None else None
+        yaw_deg = target[3] if target is not None and len(target) == 5 else None
+        yaw_err = None
+        if yaw_deg is not None:
+            yaw_err = round(float((np.degrees(r.final_state.rpy[2]) - yaw_deg + 180) % 360 - 180), 2)
         row = {
             "command": name,
-            "target": target,
+            "target": None if target is None else tuple(target[:3]),
+            "yaw_deg": yaw_deg,
+            "hold_s": target[4] if target is not None and len(target) == 5 else 0.0,
+            "final_yaw_deg": round(float(np.degrees(r.final_state.rpy[2])), 2),
+            "yaw_error_deg": yaw_err,
             "status": r.status.value,
             "sim_s": round(r.sim_elapsed_s, 3),
             "wall_s": round(wall, 2),
@@ -145,13 +175,19 @@ def run_check(session: FlightSession, check: Check) -> tuple[bool, list[dict], s
 
 def print_rows(check: Check, rows: list[dict]) -> None:
     print(f"\n[{check.key}] {check.title}")
-    print(f"  {'#':>2} {'command':7} {'target':>22} {'status':9} {'sim s':>6} {'tilt°':>6} {'sat':>4} {'err m':>7} {'max|xy| m':>9}")
+    print(
+        f"  {'#':>2} {'command':7} {'target':>22} {'yaw°':>5} {'hold':>4} {'status':9} {'sim s':>6} "
+        f"{'tilt°':>6} {'sat':>4} {'err m':>7} {'yaw err°':>8} {'max|xy| m':>9}"
+    )
     for i, r in enumerate(rows, 1):
         tgt = "" if r["target"] is None else "(" + ", ".join(f"{v:.2f}" for v in r["target"]) + ")"
         err = "" if r["arrival_error_m"] is None else f"{r['arrival_error_m']:.4f}"
+        yaw = "" if r["yaw_deg"] is None else f"{r['yaw_deg']:g}"
+        hold = f"{r['hold_s']:g}" if r["hold_s"] else ""
+        yerr = "" if r["yaw_error_deg"] is None else f"{r['yaw_error_deg']:.2f}"
         print(
-            f"  {i:>2} {r['command']:7} {tgt:>22} {r['status']:9} {r['sim_s']:>6.2f} "
-            f"{r['max_tilt_deg']:>6.2f} {r['saturated_steps']:>4} {err:>7} {r['max_abs_xy_m']:>9.3f}"
+            f"  {i:>2} {r['command']:7} {tgt:>22} {yaw:>5} {hold:>4} {r['status']:9} {r['sim_s']:>6.2f} "
+            f"{r['max_tilt_deg']:>6.2f} {r['saturated_steps']:>4} {err:>7} {yerr:>8} {r['max_abs_xy_m']:>9.3f}"
         )
 
 

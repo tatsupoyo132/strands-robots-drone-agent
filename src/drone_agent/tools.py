@@ -31,14 +31,18 @@ def make_tools(commands: DroneCommands) -> list:
         """
         return _result(commands.get_drone_state())
 
-    def move_to(x: float, y: float, z: float, yaw_deg: float = 0.0) -> dict:
-        return _result(commands.move_to(x, y, z, yaw_deg))
+    def move_to(x: float, y: float, z: float, yaw_deg: float | None = None, hold_s: float = 0.0) -> dict:
+        return _result(commands.move_to(x, y, z, yaw_deg, hold_s))
 
-    move_to.__doc__ = f"""Fly the drone to a target position and hover there.
+    cc = c.controller
+    move_to.__doc__ = f"""Fly the drone to a target position, optionally turn, and optionally stay there.
 
         Also used to take off: from the ground, move_to the same x, y with z > 0.
-        Blocks until the drone has settled at the target or the command fails.
-        One move may cover at most {c.max_move_m} m.
+        Blocks until the drone has settled at the target (and held it for hold_s) or the command fails.
+        The heading changes while moving; to only turn or only wait, give the current position.
+        Speed limits: {cc.v_max_xy} m/s horizontal, {cc.v_max_up} m/s up, {cc.v_max_down} m/s down, {c.yaw_rate_deg_s} deg/s turning.
+        Time limit for reaching the target: {c.timeout_factor} x (the time the move takes at those limits
+        + {c.move_overhead_s} s) + {c.timeout_margin_s} s; hold_s is added on top.
         Returns status "success" when settled within {c.pos_tol} m; otherwise "timeout",
         "collision", "control_error", "out_of_bounds" or "rejected" with a message.
 
@@ -46,7 +50,9 @@ def make_tools(commands: DroneCommands) -> list:
             x: Target x in metres, within [-{c.target_xy_limit}, {c.target_xy_limit}].
             y: Target y in metres, within [-{c.target_xy_limit}, {c.target_xy_limit}].
             z: Target altitude in metres, within [{c.target_z_min}, {c.target_z_max}].
-            yaw_deg: Target heading in degrees (0 = facing +x).
+            yaw_deg: Heading to turn to, in degrees (0 = facing +x, counter-clockwise positive).
+                Omit to keep the current heading.
+            hold_s: Seconds to stay at the target after arriving, within [0, {c.max_hold_s}]. Default 0.
         """
 
     def land() -> dict:
