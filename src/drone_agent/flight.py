@@ -60,7 +60,6 @@ class FlightConfig:
     target_xy_limit: float = 12.0
     target_z_min: float = 0.2
     target_z_max: float = 8.0
-    max_move_m: float = 8.0  # max straight-line distance per fly_to
     # Arrival criteria for fly_to.
     pos_tol: float = 0.1  # m
     vel_tol: float = 0.15  # m/s
@@ -69,7 +68,13 @@ class FlightConfig:
     # (the SO(3) error vanishes at 180 deg and large yaw steps saturate the mixer).
     yaw_rate_deg_s: float = 45.0
     settle_s: float = 0.5
-    fly_timeout_s: float = 20.0
+    # fly_to time limit, from the time the move should take at the speed
+    # limits (see FlightSession.expected_move_s):
+    #   timeout = timeout_factor * expected + timeout_margin_s  (+ hold time)
+    move_overhead_s: float = 1.5  # acceleration, deceleration and settling
+    timeout_factor: float = 2.0
+    timeout_margin_s: float = 5.0
+    max_hold_s: float = 30.0  # longest hold after arriving
     # Landing.
     land_speed: float = 0.3  # m/s
     touchdown_s: float = 0.3  # contact + low speed held this long before motor cut
@@ -339,29 +344,57 @@ class FlightSession:
             return f"x and y must be within +/-{c.target_xy_limit} m"
         if not c.target_z_min <= t[2] <= c.target_z_max:
             return f"z must be within [{c.target_z_min}, {c.target_z_max}] m"
-        dist = float(np.linalg.norm(t - self.state().pos))
-        if dist > c.max_move_m:
-            return f"move distance {dist:.2f} m exceeds {c.max_move_m} m"
         return None
 
-    @_command
-    def fly_to(self, target, yaw: float = 0.0, timeout_s: float | None = None) -> FlightResult:
-        """Fly to ``target`` (world, m) with heading ``yaw`` (rad) and hold until settled.
+    def expected_move_s(self, target, yaw: float) -> float:
+        """Time a move to ``target`` / ``yaw`` should take at the controller's speed limits.
 
-        Invalid targets are rejected without moving.
+        The slowest of horizontal travel, climb or descent, and yaw slew,
+        plus ``move_overhead_s`` for accelerating, decelerating and settling.
+        """
+        c, cc = self.cfg, self.cfg.controller
+        s = self.state()
+        d = np.asarray(target, dtype=float) - s.pos
+        horizontal = float(np.linalg.norm(d[:2])) / cc.v_max_xy
+        vertical = d[2] / cc.v_max_up if d[2] > 0 else -d[2] / cc.v_max_down
+        turn = abs(math.degrees(wrap_angle(yaw - s.rpy[2]))) / c.yaw_rate_deg_s
+        return max(horizontal, vertical, turn) + c.move_overhead_s
+
+    def move_timeout_s(self, target, yaw: float) -> float:
+        """fly_to time limit for reaching ``target`` (the hold time is added separately)."""
+        return self.cfg.timeout_factor * self.expected_move_s(target, yaw) + self.cfg.timeout_margin_s
+
+    @_command
+    def fly_to(
+        self, target, yaw: float | None = None, hold_s: float = 0.0, timeout_s: float | None = None
+    ) -> FlightResult:
+        """Fly to ``target`` (world, m), turning to ``yaw`` (rad) on the way, and settle.
+
+        Args:
+            yaw: heading to turn to while moving; ``None`` keeps the current one.
+            hold_s: after settling, stay at the target with that heading this long.
+            timeout_s: time limit for reaching the target; ``None`` derives it
+                from the move (``move_timeout_s``). The hold is not counted in it.
+
+        Invalid inputs are rejected without moving.
         """
         if (err := self.validate_target(target)) is not None:
             return FlightResult(FlightStatus.REJECTED, err, self.state())
-        timeout = _check_timeout(timeout_s, self.cfg.fly_timeout_s)
-        if isinstance(timeout, str):
-            return FlightResult(FlightStatus.REJECTED, timeout, self.state())
+        if yaw is None:
+            yaw = float(self.state().rpy[2])
         try:
             yaw = float(yaw)
+            hold = float(hold_s)
         except (TypeError, ValueError):
-            return FlightResult(FlightStatus.REJECTED, "yaw must be a number", self.state())
+            return FlightResult(FlightStatus.REJECTED, "yaw and hold_s must be numbers", self.state())
         if not math.isfinite(yaw):
             return FlightResult(FlightStatus.REJECTED, "yaw must be finite", self.state())
+        if not (math.isfinite(hold) and 0.0 <= hold <= self.cfg.max_hold_s):
+            return FlightResult(FlightStatus.REJECTED, f"hold_s must be within [0, {self.cfg.max_hold_s}] s", self.state())
         yaw = wrap_angle(yaw)
+        timeout = _check_timeout(timeout_s, self.move_timeout_s(target, yaw))
+        if isinstance(timeout, str):
+            return FlightResult(FlightStatus.REJECTED, timeout, self.state())
         sp = Setpoint(np.asarray(target, dtype=float), yaw)
         tol, vtol, ytol = self.cfg.pos_tol, self.cfg.vel_tol, np.radians(self.cfg.yaw_tol_deg)
 
@@ -369,7 +402,20 @@ class FlightSession:
             yaw_err = abs(wrap_angle(s.rpy[2] - yaw))
             return np.linalg.norm(s.pos - sp.pos) < tol and np.linalg.norm(s.vel) < vtol and yaw_err < ytol
 
-        return self._run(sp, arrived, self.cfg.settle_s, timeout, "reached target")
+        r = self._run(sp, arrived, self.cfg.settle_s, timeout, f"reached target (time limit {timeout:.1f} s)")
+        if not r.ok or hold <= 0.0:
+            return r
+        # Hold: keep tracking the same setpoint; faults are still checked every step.
+        h = self._run(sp, lambda s, ground: True, hold, hold + 1.0, f"reached target and held {hold:g} s")
+        return FlightResult(
+            h.status,
+            h.message,
+            h.final_state,
+            r.sim_elapsed_s + h.sim_elapsed_s,
+            r.control_steps + h.control_steps,
+            max(r.max_tilt_deg, h.max_tilt_deg),
+            r.saturated_steps + h.saturated_steps,
+        )
 
     @_command
     def land(self, timeout_s: float | None = None) -> FlightResult:

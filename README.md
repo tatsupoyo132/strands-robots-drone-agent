@@ -49,7 +49,7 @@ python scripts/check_signs.py
 python scripts/test_controller.py --trials 3
 
 # ミッション前の実測（長距離・範囲の端・複数経由点・高い位置。障害物なし、Bedrock なし）
-python scripts/measure_prereq.py [--checks 2-1,2-2,3-1,3-2] [--viewer]
+python scripts/measure_prereq.py [--checks 2-1,2-2,2-3,3-1,3-2,4] [--viewer]
 
 # ミッションの環境をビューアで見る（何も飛ばさない）
 python scripts/show_environment.py --mission M3|M4 [--level easy|hard] [--variant a|b] [--seed 1001]
@@ -95,7 +95,7 @@ Agent 方式と固定ルール方式は、同じ `drone_agent.commands.DroneComm
 | ツール | 内容 |
 |---|---|
 | `get_drone_state()` | 位置・速度・姿勢（度）・角速度・接地有無・fault |
-| `move_to(x, y, z, yaw_deg=0)` | 目標へ移動して静定まで待つ（離陸もこれで行う） |
+| `move_to(x, y, z, yaw_deg=None, hold_s=0)` | 目標へ移動して静定まで待つ（離陸もこれで行う）。移動しながら向きを変えられ（省略時は今の向き）、到達後に `hold_s` 秒留まる。時間制限は移動ごとに計算（2 × 見込み時間 ＋ 5 s） |
 | `land()` | 現在の x, y で垂直降下し、接地後にモーター停止 |
 | `reset_simulation()` | ミッション開始位置の地上へ戻し fault を解除 |
 
@@ -152,7 +152,7 @@ Agent ─ move_to ─▶ FlightSession.fly_to
 
 | 安全制約 | 値 |
 |---|---|
-| 目標座標 | \|x\|,\|y\| ≤ 12.0 m、0.2 ≤ z ≤ 8.0 m、1回の移動 ≤ 8.0 m |
+| 目標座標 | \|x\|,\|y\| ≤ 12.0 m、0.2 ≤ z ≤ 8.0 m（1 回の移動の距離に上限なし） |
 | 中断条件 | \|x\|,\|y\| > 12.5 m、z > 9.0 m、傾き > 60°、地面以外との接触、0.5 m/s 超での接地 |
 | 到達判定 | 位置誤差 < 0.1 m、速度 < 0.15 m/s、ヨー誤差 < 5° を 0.5 s 維持 |
 

@@ -35,7 +35,7 @@ def system_prompt(c: FlightConfig) -> str:
 
 座標系: 単位はメートル。z が上向きで、地面は z=0。yaw は度で、0 が +x 方向。
 飛行可能な目標範囲: x, y は [-{c.target_xy_limit}, {c.target_xy_limit}]、z は [{c.target_z_min}, {c.target_z_max}]。
-1回の移動は {c.max_move_m} m 以内。
+move_to の時間制限は、移動距離と速度の上限から決まる（ツールの説明を参照）。
 
 ルール:
 - 最初に get_drone_state で現在の状態を確認すること。
