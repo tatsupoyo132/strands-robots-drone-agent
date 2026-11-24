@@ -35,10 +35,8 @@ def main() -> int:
             f"(wood A {woods['A']} pillars, wood B {woods['B']} pillars, LZ {M4_LANDING_ZONES[args.level]})"
         )
 
-    # Draw the ground 30 m x 30 m. This must be set before the viewer opens.
-    # (Collision with a MuJoCo plane is unbounded either way; issue #9 makes
-    # the 30 m x 30 m ground the default.)
-    session = FlightSession(viewer=True, objects=objects, ground_half_size=15.0)
+    # FlightSession draws the ground 30 m x 30 m by default (before the viewer opens).
+    session = FlightSession(viewer=True, objects=objects)
     try:
         session.reset(start)
         print(f"{title}: {len(objects)} objects, drone on start pad {start}")

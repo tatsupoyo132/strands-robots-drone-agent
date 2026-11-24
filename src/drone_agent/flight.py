@@ -50,13 +50,14 @@ FAULT_STATUSES = {FlightStatus.COLLISION, FlightStatus.CONTROL_ERROR, FlightStat
 @dataclass(frozen=True)
 class FlightConfig:
     substeps: int = 2  # physics steps per control step (0.002 s * 2 -> 250 Hz)
-    # Safety envelope (world frame, metres). Ground plane is 10 m x 10 m.
-    xy_limit: float = 4.5
+    # Safety envelope (world frame, metres). Ground drawn 30 m x 30 m (see
+    # FlightSession.ground_half_size); a MuJoCo plane collides without bounds.
+    xy_limit: float = 12.5
     z_limit: float = 9.0
     abort_tilt_deg: float = 60.0
     hard_contact_speed: float = 0.5  # m/s; ground contact faster than this is a crash
     # Accepted fly_to targets: inside the envelope with margin.
-    target_xy_limit: float = 4.0
+    target_xy_limit: float = 12.0
     target_z_min: float = 0.2
     target_z_max: float = 8.0
     max_move_m: float = 8.0  # max straight-line distance per fly_to
@@ -219,14 +220,16 @@ class FlightSession:
         viewer: bool = False,
         realtime: bool | None = None,
         objects: Sequence[Mapping[str, Any]] = (),
-        ground_half_size: float | None = None,
+        ground_half_size: float | None = 15.0,
     ):
         """
         Args:
             objects: static scene objects added before the yaw gear patch
                 (see :func:`drone_agent.sim.create_sim`).
-            ground_half_size: drawn half-size of the ground plane [m]; set
-                before the viewer opens (see :func:`drone_agent.sim.create_sim`).
+            ground_half_size: drawn half-size of the ground plane [m] (default
+                15 m: 30 m x 30 m, matching the flight area); set before the
+                viewer opens (see :func:`drone_agent.sim.create_sim`). ``None``
+                keeps the model's own size (5 m).
             viewer: open the interactive MuJoCo viewer (needs a display;
                 on WSL2 this uses WSLg). The camera follows the drone.
             realtime: pace the control loop to wall-clock time so motion is
