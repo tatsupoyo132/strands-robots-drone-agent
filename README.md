@@ -48,6 +48,12 @@ python scripts/check_signs.py
 # Flight Controller 単体試験 = 固定ルール方式（離陸→目標地点→着陸 を同一条件で3回）
 python scripts/test_controller.py --trials 3
 
+# ミッション前の実測（長距離・範囲の端・複数経由点・高い位置。障害物なし、Bedrock なし）
+python scripts/measure_prereq.py [--checks 2-1,2-2,3-1,3-2] [--viewer]
+
+# ミッションの環境をビューアで見る（何も飛ばさない）
+python scripts/show_environment.py --mission M3|M4 [--level easy|hard] [--variant a|b] [--seed 1001]
+
 # Strands Agent 経由のミッション（同じミッション・同じツールを Agent が判断して実行）
 python scripts/run_agent_mission.py --trials 3 [--model MODEL_ID] [--max-calls 20]
 ```
