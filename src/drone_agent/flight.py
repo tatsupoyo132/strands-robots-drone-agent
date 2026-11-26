@@ -12,6 +12,7 @@ from __future__ import annotations
 import functools
 import math
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -21,6 +22,7 @@ import mujoco
 import numpy as np
 
 from drone_agent.controller import ControllerConfig, ControlOutput, FlightController, Setpoint
+from drone_agent.mapping import OccupancyMap
 from drone_agent.mixer import Mixer
 from drone_agent.policy import FlightControllerPolicy
 from drone_agent.sim import (
@@ -31,6 +33,7 @@ from drone_agent.sim import (
     create_sim,
     wrench_matrix,
 )
+from drone_agent.sensors import ObstacleScan, RaycastSensor
 from drone_agent.state import DroneState, wrap_angle
 
 
@@ -75,6 +78,9 @@ class FlightConfig:
     timeout_factor: float = 2.0
     timeout_margin_s: float = 5.0
     max_hold_s: float = 30.0  # longest hold after arriving
+    # Obstacle sensor -> 3D map, while physics runs (design.md §2.4). A scan plus
+    # map update costs about 70-80 ms of wall time.
+    scan_hz: float = 5.0
     # Landing.
     land_speed: float = 0.3  # m/s
     touchdown_s: float = 0.3  # contact + low speed held this long before motor cut
@@ -185,6 +191,8 @@ class _Supervisor:
             return True  # re-raised by FlightSession._run_policy
         try:
             s = self.state = DroneState.from_mujoco(sess._d)
+            if s.time >= sess._next_scan_t:
+                sess._scan()
             ground, other = sess._contacts()
             sess._ground = ground
             self.steps += 1
@@ -275,6 +283,13 @@ class FlightSession:
             clock=lambda: float(self._d.time),
         )
         self._ground = False
+        # Onboard sensing and 3D map (design.md §2.4): scanned at cfg.scan_hz
+        # while a flight command runs, and once on reset.
+        self.sensor = RaycastSensor()
+        self.map = OccupancyMap()
+        self.last_scan: ObstacleScan | None = None
+        self._next_scan_t = -np.inf
+        self.scan_wall_s = 0.0  # total wall time spent scanning and mapping
         self._lock = threading.Lock()
         self._fault: str | None = None
         self._viewer_threads: list[threading.Thread] = []
@@ -328,8 +343,25 @@ class FlightSession:
             self.controller.reset()
             self.policy.cut_motors()
             self._fault = None
+            self.map.reset()
+            self.scan_wall_s = 0.0
+            self._scan()  # what the drone sees on the pad before any command
             self._sync_viewer()  # show the teleported pose before the next step
             return self.state()
+
+    def _scan(self) -> ObstacleScan:
+        """Measure with the obstacle sensor from the drone's position and update the map.
+
+        The sensor is placed at the true body position (B-2, the position
+        estimate error, is on hold: design.md §2.4).
+        """
+        t0 = time.perf_counter()
+        scan = self.sensor.scan(self._m, self._d, self._d.qpos[0:3].copy(), self._bid)
+        self.map.update(scan)
+        self.last_scan = scan
+        self._next_scan_t = float(self._d.time) + 1.0 / self.cfg.scan_hz
+        self.scan_wall_s += time.perf_counter() - t0
+        return scan
 
     def validate_target(self, target) -> str | None:
         """Return a reason string if ``target`` is not an acceptable fly_to goal."""
