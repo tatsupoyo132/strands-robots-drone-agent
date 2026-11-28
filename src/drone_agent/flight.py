@@ -36,6 +36,7 @@ from drone_agent.sim import (
     create_sim,
     wrench_matrix,
 )
+from drone_agent.safety import NO_CLEARANCE, Clearance, ClearanceMonitor, closer
 from drone_agent.sensors import ObstacleScan, RaycastSensor
 from drone_agent.state import DroneState
 
@@ -115,6 +116,9 @@ class FlightResult:
     avoidance: dict = field(default_factory=dict)
     # obstacle_stop only: {"reason": "no_progress", "remaining_m": distance to the target}.
     stuck: dict | None = None
+    # Closest true approach to an obstacle during the command (checks the
+    # avoidance; true values, so not part of to_dict()).
+    clearance: Clearance = NO_CLEARANCE
 
     @property
     def ok(self) -> bool:
@@ -194,6 +198,7 @@ class _Supervisor:
         # Progress towards the goal while avoiding: (sim time, closest distance so far).
         self.progress: list[tuple[float, float]] = []
         self.stuck: dict | None = None
+        self.clearance = NO_CLEARANCE
         self.done = done
         self.hold_s = hold_s
         self.ok_msg = ok_msg
@@ -235,6 +240,9 @@ class _Supervisor:
                 self.outcome = (FlightStatus.CONTROL_ERROR, "no control output during flight")
                 return True
             self.saturated += out.mix.saturated
+            c = sess.clearance_monitor.measure(s.pos, s.time)
+            if c.distance_m < self.clearance.distance_m:
+                self.clearance = c
             tilt = s.tilt
             self.max_tilt = max(self.max_tilt, tilt)
             if sess.on_step:
@@ -354,6 +362,10 @@ class FlightSession:
         self.scan_wall_s = 0.0  # total wall time spent scanning and mapping
         # Onboard obstacle avoidance (design.md §3.1): steers fly_to at each map update.
         self.avoider = AvoidancePlanner()
+        # True clearance to obstacles, recorded to check the avoidance (safety.py).
+        mujoco.mj_forward(m, d)  # geom poses of the freshly built scene
+        self.clearance_monitor = ClearanceMonitor(m, d, self._root)
+        self.trial_clearance = NO_CLEARANCE  # closest approach since the last reset()
         self._lock = threading.Lock()
         self._fault: str | None = None
         self._viewer_threads: list[threading.Thread] = []
@@ -407,6 +419,7 @@ class FlightSession:
             self.controller.reset()
             self.policy.cut_motors()
             self._fault = None
+            self.trial_clearance = NO_CLEARANCE
             self.map.reset()
             self.scan_wall_s = 0.0
             self._scan()  # what the drone sees on the pad before any command
@@ -514,6 +527,7 @@ class FlightSession:
             max(r.max_tilt_deg, h.max_tilt_deg),
             r.saturated_steps + h.saturated_steps,
             {k: r.avoidance.get(k, 0) + h.avoidance.get(k, 0) for k in {*r.avoidance, *h.avoidance}},
+            clearance=closer(r.clearance, h.clearance),
         )
 
     def _brake_after_stop(self, r: FlightResult, target: np.ndarray) -> FlightResult:
@@ -543,6 +557,7 @@ class FlightSession:
             r.saturated_steps + b.saturated_steps,
             r.avoidance,
             {**(r.stuck or {}), "remaining_m": round(float(np.linalg.norm(target - b.final_state.pos)), 2)},
+            closer(r.clearance, b.clearance),
         )
 
     @_command
@@ -571,7 +586,14 @@ class FlightSession:
         if s.tilt > np.radians(10) or s.pos[2] > 0.05:
             status, msg = FlightStatus.CONTROL_ERROR, "unstable after motor cut"
         return FlightResult(
-            status, msg, s, r.sim_elapsed_s + n * self.dt, r.control_steps + n, r.max_tilt_deg, r.saturated_steps
+            status,
+            msg,
+            s,
+            r.sim_elapsed_s + n * self.dt,
+            r.control_steps + n,
+            r.max_tilt_deg,
+            r.saturated_steps,
+            clearance=r.clearance,
         )
 
     # ------------------------------------------------------------ internals
@@ -603,6 +625,7 @@ class FlightSession:
         self._run_policy(n_steps, stop_when=sup, instruction=ok_msg)
         if sup.error is not None:
             raise sup.error
+        self.trial_clearance = closer(self.trial_clearance, sup.clearance)
         status, msg = sup.outcome or (FlightStatus.TIMEOUT, f"not done within {timeout_s} s")
         s = sup.state
         return FlightResult(
@@ -615,6 +638,7 @@ class FlightSession:
             sup.saturated,
             sup.avoidance,
             sup.stuck if status is FlightStatus.OBSTACLE_STOP else None,
+            sup.clearance,
         )
 
     def _check_model(self) -> None:
