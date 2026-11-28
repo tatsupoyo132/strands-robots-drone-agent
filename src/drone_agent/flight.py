@@ -9,19 +9,22 @@ agent think-time never enters the control loop.
 
 from __future__ import annotations
 
+import bisect
 import functools
 import math
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any
 
 import mujoco
 import numpy as np
 
+from drone_agent.avoidance import AvoidancePlanner, AvoidanceStep
 from drone_agent.controller import ControllerConfig, ControlOutput, FlightController, Setpoint
+from drone_agent.geometry import wrap_angle
 from drone_agent.mapping import OccupancyMap
 from drone_agent.mixer import Mixer
 from drone_agent.policy import FlightControllerPolicy
@@ -33,8 +36,9 @@ from drone_agent.sim import (
     create_sim,
     wrench_matrix,
 )
+from drone_agent.safety import NO_CLEARANCE, Clearance, ClearanceMonitor, closer
 from drone_agent.sensors import ObstacleScan, RaycastSensor
-from drone_agent.state import DroneState, wrap_angle
+from drone_agent.state import DroneState
 
 
 class FlightStatus(str, Enum):
@@ -44,6 +48,9 @@ class FlightStatus(str, Enum):
     CONTROL_ERROR = "control_error"
     OUT_OF_BOUNDS = "out_of_bounds"
     REJECTED = "rejected"
+    # The onboard avoidance could not get closer to the target; the drone
+    # hovers where it stopped. Not a fault: the next command is accepted.
+    OBSTACLE_STOP = "obstacle_stop"
 
 
 # Outcomes that block further commands until reset().
@@ -81,6 +88,12 @@ class FlightConfig:
     # Obstacle sensor -> 3D map, while physics runs (design.md §2.4). A scan plus
     # map update costs about 70-80 ms of wall time.
     scan_hz: float = 5.0
+    # Obstacle avoidance gives up (obstacle_stop, design.md §3.1) when, while
+    # detouring, the closest the drone has come to the target improved by
+    # less than stuck_min_gain_m over the last stuck_window_s.
+    stuck_window_s: float = 5.0
+    stuck_min_gain_m: float = 0.5
+    stop_settle_timeout_s: float = 5.0  # braking to a hover after obstacle_stop
     # Landing.
     land_speed: float = 0.3  # m/s
     touchdown_s: float = 0.3  # contact + low speed held this long before motor cut
@@ -98,6 +111,14 @@ class FlightResult:
     control_steps: int = 0
     max_tilt_deg: float = 0.0
     saturated_steps: int = 0
+    # Obstacle avoidance decisions during the command: counts per mode
+    # ("direct", "detour", "blocked"). For logs; not part of to_dict().
+    avoidance: dict = field(default_factory=dict)
+    # obstacle_stop only: {"reason": "no_progress", "remaining_m": distance to the target}.
+    stuck: dict | None = None
+    # Closest true approach to an obstacle during the command (checks the
+    # avoidance; true values, so not part of to_dict()).
+    clearance: Clearance = NO_CLEARANCE
 
     @property
     def ok(self) -> bool:
@@ -112,6 +133,7 @@ class FlightResult:
             "control_steps": self.control_steps,
             "max_tilt_deg": round(self.max_tilt_deg, 2),
             "saturated_steps": self.saturated_steps,
+            **({"stuck": self.stuck} if self.stuck is not None else {}),
         }
 
 
@@ -166,9 +188,17 @@ class _Supervisor:
         hold_s: float,
         ok_msg: str,
         s0: DroneState,
+        avoid_goal: np.ndarray | None = None,
     ):
         self.session = session
-        self.sp = sp
+        self.sp = sp  # setpoint currently handed to the controller (moved by the avoidance)
+        self.avoid_goal = avoid_goal  # final goal while avoiding, None when not avoiding
+        self.avoidance: dict[str, int] = {}
+        self.last_step: AvoidanceStep | None = None
+        # Progress towards the goal while avoiding: (sim time, closest distance so far).
+        self.progress: list[tuple[float, float]] = []
+        self.stuck: dict | None = None
+        self.clearance = NO_CLEARANCE
         self.done = done
         self.hold_s = hold_s
         self.ok_msg = ok_msg
@@ -193,6 +223,15 @@ class _Supervisor:
             s = self.state = DroneState.from_mujoco(sess._d)
             if s.time >= sess._next_scan_t:
                 sess._scan()
+                if self.avoid_goal is not None:
+                    self.steer(s.pos, s.time)
+                    if self.stuck is not None:
+                        c = sess.cfg
+                        self.outcome = (
+                            FlightStatus.OBSTACLE_STOP,
+                            f"stopped: no progress towards the target for {c.stuck_window_s:g} s (avoiding obstacles)",
+                        )
+                        return True
             ground, other = sess._contacts()
             sess._ground = ground
             self.steps += 1
@@ -201,6 +240,9 @@ class _Supervisor:
                 self.outcome = (FlightStatus.CONTROL_ERROR, "no control output during flight")
                 return True
             self.saturated += out.mix.saturated
+            c = sess.clearance_monitor.measure(s.pos, s.time)
+            if c.distance_m < self.clearance.distance_m:
+                self.clearance = c
             tilt = s.tilt
             self.max_tilt = max(self.max_tilt, tilt)
             if sess.on_step:
@@ -216,6 +258,34 @@ class _Supervisor:
         except BaseException as e:
             self.error = e
             return True
+
+    def steer(self, pos: np.ndarray, t: float) -> None:
+        """Re-plan with the latest map, move the controller's position setpoint, and check progress.
+
+        Sets ``self.stuck`` when the drone is detouring and the closest it has
+        come to the goal improved by less than ``stuck_min_gain_m`` over the
+        last ``stuck_window_s`` (design.md §3.1). While the way to the goal is
+        free ("direct") the controller flies straight at it, so slow final
+        approach, turning in place and holding never count as stuck.
+        """
+        sess, c = self.session, self.session.cfg
+        step = sess.avoider.plan(sess.map, pos, self.avoid_goal)
+        sess.policy.set_position(step.setpoint)
+        self.sp = replace(self.sp, pos=step.setpoint)
+        self.avoidance[step.mode] = self.avoidance.get(step.mode, 0) + 1
+        self.last_step = step
+
+        dist = float(np.linalg.norm(self.avoid_goal - pos))
+        best = min(dist, self.progress[-1][1]) if self.progress else dist
+        self.progress.append((t, best))
+        t0 = self.progress[0][0]
+        if step.mode == "direct" or t - t0 < c.stuck_window_s:
+            return
+        # Closest distance as of stuck_window_s ago (the last record at or before then).
+        times = [p[0] for p in self.progress]
+        k = bisect.bisect_right(times, t - c.stuck_window_s) - 1
+        if self.progress[k][1] - best < c.stuck_min_gain_m:
+            self.stuck = {"reason": "no_progress", "remaining_m": round(dist, 2)}
 
 
 class FlightSession:
@@ -290,6 +360,12 @@ class FlightSession:
         self.last_scan: ObstacleScan | None = None
         self._next_scan_t = -np.inf
         self.scan_wall_s = 0.0  # total wall time spent scanning and mapping
+        # Onboard obstacle avoidance (design.md §3.1): steers fly_to at each map update.
+        self.avoider = AvoidancePlanner()
+        # True clearance to obstacles, recorded to check the avoidance (safety.py).
+        mujoco.mj_forward(m, d)  # geom poses of the freshly built scene
+        self.clearance_monitor = ClearanceMonitor(m, d, self._root)
+        self.trial_clearance = NO_CLEARANCE  # closest approach since the last reset()
         self._lock = threading.Lock()
         self._fault: str | None = None
         self._viewer_threads: list[threading.Thread] = []
@@ -343,6 +419,7 @@ class FlightSession:
             self.controller.reset()
             self.policy.cut_motors()
             self._fault = None
+            self.trial_clearance = NO_CLEARANCE
             self.map.reset()
             self.scan_wall_s = 0.0
             self._scan()  # what the drone sees on the pad before any command
@@ -434,11 +511,13 @@ class FlightSession:
             yaw_err = abs(wrap_angle(s.rpy[2] - yaw))
             return np.linalg.norm(s.pos - sp.pos) < tol and np.linalg.norm(s.vel) < vtol and yaw_err < ytol
 
-        r = self._run(sp, arrived, self.cfg.settle_s, timeout, f"reached target (time limit {timeout:.1f} s)")
+        r = self._run(sp, arrived, self.cfg.settle_s, timeout, f"reached target (time limit {timeout:.1f} s)", avoid=True)
+        if r.status is FlightStatus.OBSTACLE_STOP:
+            return self._brake_after_stop(r, sp.pos)
         if not r.ok or hold <= 0.0:
             return r
         # Hold: keep tracking the same setpoint; faults are still checked every step.
-        h = self._run(sp, lambda s, ground: True, hold, hold + 1.0, f"reached target and held {hold:g} s")
+        h = self._run(sp, lambda s, ground: True, hold, hold + 1.0, f"reached target and held {hold:g} s", avoid=True)
         return FlightResult(
             h.status,
             h.message,
@@ -447,6 +526,38 @@ class FlightSession:
             r.control_steps + h.control_steps,
             max(r.max_tilt_deg, h.max_tilt_deg),
             r.saturated_steps + h.saturated_steps,
+            {k: r.avoidance.get(k, 0) + h.avoidance.get(k, 0) for k in {*r.avoidance, *h.avoidance}},
+            clearance=closer(r.clearance, h.clearance),
+        )
+
+    def _brake_after_stop(self, r: FlightResult, target: np.ndarray) -> FlightResult:
+        """After obstacle_stop: hold the stop position and current heading until the drone is still.
+
+        ``stuck.remaining_m`` is updated to where the drone came to rest.
+        """
+        s = r.final_state
+        vtol = self.cfg.vel_tol
+        b = self._run(
+            Setpoint(s.pos.copy(), float(s.rpy[2])),
+            lambda st, ground: float(np.linalg.norm(st.vel)) < vtol,
+            self.cfg.settle_s,
+            self.cfg.stop_settle_timeout_s,
+            "hovering",
+        )
+        if b.status in FAULT_STATUSES:  # e.g. drifted into something while braking
+            return b
+        msg = r.message if b.ok else f"{r.message}; still moving after {self.cfg.stop_settle_timeout_s:g} s of braking"
+        return FlightResult(
+            FlightStatus.OBSTACLE_STOP,
+            msg,
+            b.final_state,
+            r.sim_elapsed_s + b.sim_elapsed_s,
+            r.control_steps + b.control_steps,
+            max(r.max_tilt_deg, b.max_tilt_deg),
+            r.saturated_steps + b.saturated_steps,
+            r.avoidance,
+            {**(r.stuck or {}), "remaining_m": round(float(np.linalg.norm(target - b.final_state.pos)), 2)},
+            closer(r.clearance, b.clearance),
         )
 
     @_command
@@ -475,7 +586,14 @@ class FlightSession:
         if s.tilt > np.radians(10) or s.pos[2] > 0.05:
             status, msg = FlightStatus.CONTROL_ERROR, "unstable after motor cut"
         return FlightResult(
-            status, msg, s, r.sim_elapsed_s + n * self.dt, r.control_steps + n, r.max_tilt_deg, r.saturated_steps
+            status,
+            msg,
+            s,
+            r.sim_elapsed_s + n * self.dt,
+            r.control_steps + n,
+            r.max_tilt_deg,
+            r.saturated_steps,
+            clearance=r.clearance,
         )
 
     # ------------------------------------------------------------ internals
@@ -488,19 +606,40 @@ class FlightSession:
         hold_s: float,
         timeout_s: float,
         ok_msg: str,
+        avoid: bool = False,
     ) -> FlightResult:
-        """Track ``sp`` with the policy until ``done`` holds for ``hold_s``, a fault, or timeout."""
+        """Track ``sp`` with the policy until ``done`` holds for ``hold_s``, a fault, or timeout.
+
+        With ``avoid``, ``sp.pos`` is the final goal and the obstacle avoidance
+        moves the controller's position setpoint at every map update
+        (``done`` still sees the drone against the goal).
+        """
         s0 = self.state()
         self._ground = self._contacts()[0]
         self.policy.track(sp, current_yaw=float(s0.rpy[2]))
-        sup = _Supervisor(self, sp, done, hold_s, ok_msg, s0)
+        sup = _Supervisor(self, sp, done, hold_s, ok_msg, s0, avoid_goal=sp.pos.copy() if avoid else None)
+        if avoid:
+            self.avoider.reset()
+            sup.steer(s0.pos, s0.time)  # with the map as it is now, before the first step
         n_steps = max(1, math.ceil(timeout_s / self.dt - 1e-9))
         self._run_policy(n_steps, stop_when=sup, instruction=ok_msg)
         if sup.error is not None:
             raise sup.error
+        self.trial_clearance = closer(self.trial_clearance, sup.clearance)
         status, msg = sup.outcome or (FlightStatus.TIMEOUT, f"not done within {timeout_s} s")
         s = sup.state
-        return FlightResult(status, msg, s, s.time - s0.time, sup.steps, float(np.degrees(sup.max_tilt)), sup.saturated)
+        return FlightResult(
+            status,
+            msg,
+            s,
+            s.time - s0.time,
+            sup.steps,
+            float(np.degrees(sup.max_tilt)),
+            sup.saturated,
+            sup.avoidance,
+            sup.stuck if status is FlightStatus.OBSTACLE_STOP else None,
+            sup.clearance,
+        )
 
     def _check_model(self) -> None:
         """Refuse to fly on a model recompiled after this session was created.

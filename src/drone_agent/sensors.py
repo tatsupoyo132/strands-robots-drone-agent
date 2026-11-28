@@ -32,6 +32,8 @@ from typing import Protocol
 import mujoco
 import numpy as np
 
+from drone_agent.geometry import unit_vector
+
 SENSING_RANGE_M = 20.0  # "Obstacle sensing range: 20 meters" (X10)
 SECTOR_DEG = 10  # bearing sectors of +-5 deg around 0, 10, ..., 350
 N_SECTORS = 360 // SECTOR_DEG
@@ -97,11 +99,6 @@ class ObstacleSensor(Protocol):
     def scan(self, model: mujoco.MjModel, data: mujoco.MjData, origin: np.ndarray, exclude_body: int) -> ObstacleScan: ...
 
 
-def _unit(bearing_deg: np.ndarray, elevation_deg: np.ndarray) -> np.ndarray:
-    a, e = np.radians(bearing_deg), np.radians(elevation_deg)
-    return np.stack([np.cos(e) * np.cos(a), np.cos(e) * np.sin(a), np.sin(e)], axis=-1)
-
-
 class RaycastSensor:
     """Method R: rays cast from the drone; nearest hit per (band, sector).
 
@@ -122,7 +119,7 @@ class RaycastSensor:
         az = np.arange(360) + 0.5
         A, E = np.meshgrid(az, BAND_ELEVATIONS, indexing="xy")
         A, E = A.ravel(), E.ravel()
-        self._band_dirs = _unit(A, E)
+        self._band_dirs = unit_vector(A, E)
         self._band_sector = (((A + SECTOR_DEG / 2) // SECTOR_DEG) % N_SECTORS).astype(int)
         self._band_index = np.full(A.shape, -1)
         for i, (_, lo, hi) in enumerate(BANDS):
@@ -135,7 +132,7 @@ class RaycastSensor:
             self._band_index[sel] = i
         cone_az = np.arange(0.0, 360.0, 10.0)
         ca, ce = np.meshgrid(cone_az, CONE_ELEVATIONS, indexing="xy")
-        up = _unit(ca.ravel(), ce.ravel())
+        up = unit_vector(ca.ravel(), ce.ravel())
         self._up_dirs = np.vstack([up, [[0.0, 0.0, 1.0]]])
         self._down_dirs = self._up_dirs * np.array([1.0, 1.0, -1.0])
         self._ground_gid: dict[int, int] = {}  # per model, by id()

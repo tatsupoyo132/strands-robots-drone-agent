@@ -20,8 +20,9 @@ import numpy as np
 from strands_robots.policies import Policy
 
 from drone_agent.controller import ControlOutput, FlightController, Setpoint
+from drone_agent.geometry import wrap_angle
 from drone_agent.sim import ACTION_KEYS
-from drone_agent.state import DroneState, wrap_angle
+from drone_agent.state import DroneState
 
 _ZERO_THRUST = dict.fromkeys(ACTION_KEYS, 0.0)
 
@@ -65,6 +66,14 @@ class FlightControllerPolicy(Policy):
         """Track ``sp``; the yaw reference slews from ``current_yaw``."""
         self._sp = sp
         self._yaw_ref = current_yaw
+
+    def set_position(self, pos) -> None:
+        """Move the position setpoint only; the yaw setpoint and the yaw reference slew are kept.
+
+        Used by the obstacle avoidance to steer while a command runs.
+        """
+        if self._sp is not None:
+            self._sp = replace(self._sp, pos=np.asarray(pos, dtype=float))
 
     def cut_motors(self) -> None:
         """Command zero thrust until the next ``track``."""
