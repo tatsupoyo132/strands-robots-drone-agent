@@ -43,7 +43,10 @@ def make_tools(commands: DroneCommands) -> list:
         Speed limits: {cc.v_max_xy} m/s horizontal, {cc.v_max_up} m/s up, {cc.v_max_down} m/s down, {c.yaw_rate_deg_s} deg/s turning.
         Time limit for reaching the target: {c.timeout_factor} x (the time the move takes at those limits
         + {c.move_overhead_s} s) + {c.timeout_margin_s} s; hold_s is added on top.
-        Returns status "success" when settled within {c.pos_tol} m; otherwise "timeout",
+        On the way the drone avoids nearby obstacles on its own. If it cannot get closer to the target
+        while avoiding, it stops, hovers there and returns "obstacle_stop" with "stuck" (reason and
+        remaining distance); this is not a fault, and the next command is accepted.
+        Returns status "success" when settled within {c.pos_tol} m; otherwise "obstacle_stop", "timeout",
         "collision", "control_error", "out_of_bounds" or "rejected" with a message.
 
         Args:

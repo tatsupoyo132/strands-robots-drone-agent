@@ -29,8 +29,8 @@ time the map is updated (5 Hz):
     * detour  -- otherwise aim ``step_m`` ahead in the free direction that
                  is closest to the goal direction, preferring the previous
                  choice a little so the drone does not swing left / right.
-    * blocked -- no direction is free: hold the current position (stage 7-3
-                 turns this into ``obstacle_stop``).
+    * blocked -- no direction is free: hold the current position (the drone
+                 gets no closer, so FlightSession stops with ``obstacle_stop``).
 """
 
 from __future__ import annotations
