@@ -67,6 +67,14 @@ class FlightControllerPolicy(Policy):
         self._sp = sp
         self._yaw_ref = current_yaw
 
+    def set_position(self, pos) -> None:
+        """Move the position setpoint only; the yaw setpoint and the yaw reference slew are kept.
+
+        Used by the obstacle avoidance to steer while a command runs.
+        """
+        if self._sp is not None:
+            self._sp = replace(self._sp, pos=np.asarray(pos, dtype=float))
+
     def cut_motors(self) -> None:
         """Command zero thrust until the next ``track``."""
         self._sp = None
