@@ -16,11 +16,6 @@ import mujoco
 import numpy as np
 
 
-def wrap_angle(angle: float) -> float:
-    """Wrap to (-pi, pi]."""
-    return float(np.arctan2(np.sin(angle), np.cos(angle)))
-
-
 @dataclass(frozen=True)
 class DroneState:
     time: float

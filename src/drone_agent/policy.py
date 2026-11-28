@@ -20,8 +20,9 @@ import numpy as np
 from strands_robots.policies import Policy
 
 from drone_agent.controller import ControlOutput, FlightController, Setpoint
+from drone_agent.geometry import wrap_angle
 from drone_agent.sim import ACTION_KEYS
-from drone_agent.state import DroneState, wrap_angle
+from drone_agent.state import DroneState
 
 _ZERO_THRUST = dict.fromkeys(ACTION_KEYS, 0.0)
 

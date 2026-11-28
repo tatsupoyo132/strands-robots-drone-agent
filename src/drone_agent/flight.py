@@ -22,6 +22,7 @@ import mujoco
 import numpy as np
 
 from drone_agent.controller import ControllerConfig, ControlOutput, FlightController, Setpoint
+from drone_agent.geometry import wrap_angle
 from drone_agent.mapping import OccupancyMap
 from drone_agent.mixer import Mixer
 from drone_agent.policy import FlightControllerPolicy
@@ -34,7 +35,7 @@ from drone_agent.sim import (
     wrench_matrix,
 )
 from drone_agent.sensors import ObstacleScan, RaycastSensor
-from drone_agent.state import DroneState, wrap_angle
+from drone_agent.state import DroneState
 
 
 class FlightStatus(str, Enum):
