@@ -91,6 +91,7 @@ mujoco==3.17.0
     #   strands-robots
 numpy==2.5.4
     # via
+    #   -r requirements.in
     #   imageio
     #   mujoco
     #   opencv-python-headless
@@ -121,6 +122,7 @@ packaging==26.3
     # via opentelemetry-instrumentation
 pillow==12.3.0
     # via
+    #   -r requirements.in
     #   imageio
     #   strands-robots
 pycparser==3.12
@@ -159,7 +161,9 @@ rpds-py==2026.9.1
 s3transfer==0.19.3
     # via boto3
 scipy==1.18.1
-    # via qpsolvers
+    # via
+    #   -r requirements.in
+    #   qpsolvers
 six==1.17.0
     # via python-dateutil
 smmap==5.0.3
