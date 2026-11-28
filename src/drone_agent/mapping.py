@@ -28,6 +28,7 @@ from drone_agent.sensors import RAY_OBSTACLE, ObstacleScan
 UNKNOWN, FREE, OCCUPIED = 0, 1, 2
 
 VOXEL_M = 0.25
+HIT_NUDGE_M = 1e-3  # obstacle hits are moved this far into the obstacle (see update)
 # The flight area up to the abort bounds (FlightConfig: |x|, |y| <= 12.5 m, z <= 9.0 m).
 MAP_LO = (-12.5, -12.5, 0.0)
 MAP_HI = (12.5, 12.5, 9.0)
@@ -108,7 +109,12 @@ class OccupancyMap:
             idx = self._flat_index(pts)
             idx = idx[self._flat[idx] != OCCUPIED]  # never clear an occupied voxel
             self._flat[idx] = FREE
-        hits = scan.ray_ends[scan.ray_kind == RAY_OBSTACLE]
+        # A hit lies on the obstacle's surface. Push it 1 mm on along its ray,
+        # into the obstacle: a surface exactly on a voxel boundary (walls at
+        # x = -4.0, jambs at y = +-1.0, ...) would otherwise mark the voxel
+        # on the free side, making the obstacle look a voxel closer.
+        is_hit = scan.ray_kind[keep] == RAY_OBSTACLE
+        hits = scan.ray_ends[keep][is_hit] + u[is_hit] * HIT_NUDGE_M
         if len(hits):
             self._flat[self._flat_index(hits)] = OCCUPIED
         self.scans += 1
