@@ -43,7 +43,11 @@ from drone_agent.environment import (
 )
 from drone_agent.flight import FlightConfig
 
-MISSION_TIME_S = 180.0  # provisional; fixed from the Rule-R0 -a runs (design.md §7.4)
+# Mission time limits (sim), fixed from the Rule-R0 -a runs (design.md §7.4, 2026-11-30):
+# median x 3, rounded up to 10 s. M3: 84.5 s -> 260 s. M4: easy 48.7 s -> 150 s, hard (R0 always
+# stops; reference route round the dead end) 57.3 s -> 180 s; both levels use the larger.
+M3_MISSION_TIME_S = 260.0
+M4_MISSION_TIME_S = 180.0
 
 M3_HOME_RADIUS_M = 0.5
 INSPECT_POSITION_TOL_M = 0.3
@@ -61,9 +65,9 @@ def _r(v) -> list[float]:
     return [round(float(x), 2) for x in v]
 
 
-def _limits(cfg: FlightConfig) -> dict:
+def _limits(cfg: FlightConfig, mission_time_s: float) -> dict:
     return {
-        "mission_time_s": MISSION_TIME_S,
+        "mission_time_s": mission_time_s,
         "flight_area": {
             "x": [-cfg.target_xy_limit, cfg.target_xy_limit],
             "y": [-cfg.target_xy_limit, cfg.target_xy_limit],
@@ -136,7 +140,7 @@ def m3_spec(cfg: FlightConfig | None = None) -> dict:
             "Inspect the targets in the given order: stay at the inspect_from point facing yaw_deg for hold_s seconds.",
             "After the inspections, land at home within landing_radius_m of its centre.",
         ],
-        "limits": _limits(cfg),
+        "limits": _limits(cfg, M3_MISSION_TIME_S),
     }
 
 
@@ -172,7 +176,7 @@ def m4_spec(level: str = "easy", cfg: FlightConfig | None = None) -> dict:
             "Confirm the search target: stay at observe_from (within the tolerance) for hold_s seconds.",
             "After confirming it, land in the landing zone within radius_m of its centre.",
         ],
-        "limits": _limits(cfg),
+        "limits": _limits(cfg, M4_MISSION_TIME_S),
     }
 
 

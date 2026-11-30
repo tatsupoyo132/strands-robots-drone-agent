@@ -25,6 +25,10 @@ from drone_agent.logger import DEFAULT_LOG_DIR, RunLogger
 from drone_agent.missions import m3_inspection, m4_search
 from drone_agent.missions.spec import m3_spec, m4_spec
 
+# Tool-call budget per trial (an experiment safeguard, not told to the decision maker; design.md §2.2,
+# §7.4): max(Rule-R0's calls x 4, 60) -> M3 12 x 4 = 48, M4 5 x 4 = 20 -> 60.
+TOOL_CALL_LIMIT = 60
+
 # execute(spec, commands) runs the decision maker and may return extra metrics.
 Executor = Callable[[dict, DroneCommands], dict | None]
 
@@ -74,7 +78,7 @@ def run_trial(
     cond: Condition,
     method: str,
     execute: Executor,
-    max_calls: int | None = None,
+    max_calls: int | None = TOOL_CALL_LIMIT,
     viewer: bool = False,
     log_dir: Path | str = DEFAULT_LOG_DIR,
 ) -> tuple[dict, Path]:
