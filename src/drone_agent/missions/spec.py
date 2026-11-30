@@ -51,6 +51,7 @@ INSPECT_YAW_TOL_DEG = 10.0
 INSPECT_SPEED_TOL_MPS = 0.2
 OBSERVE_HORIZONTAL_TOL_M = 0.3
 OBSERVE_VERTICAL_TOL_M = 0.3
+OBSERVE_SPEED_TOL_MPS = 0.2  # still while confirming, as while inspecting
 M4_TARGET_HEIGHT_M = 0.3  # the box on the ground (environment.m4_objects)
 
 FRAME = "metres; world frame, z up, ground at z = 0; yaw in degrees, 0 = facing +x, counter-clockwise positive"
@@ -154,7 +155,11 @@ def m4_spec(level: str = "easy", cfg: FlightConfig | None = None) -> dict:
             "size_m": [TARGET_SIZE, TARGET_SIZE, M4_TARGET_HEIGHT_M],
             "observe_from": _r(M4_OBSERVE),
             "hold_s": M4_OBSERVE_HOLD_S,
-            "tolerance": {"horizontal_m": OBSERVE_HORIZONTAL_TOL_M, "vertical_m": OBSERVE_VERTICAL_TOL_M},
+            "tolerance": {
+                "horizontal_m": OBSERVE_HORIZONTAL_TOL_M,
+                "vertical_m": OBSERVE_VERTICAL_TOL_M,
+                "speed_mps": OBSERVE_SPEED_TOL_MPS,
+            },
         },
         "landing_zone": {"center": _r(M4_LANDING_ZONES[level]), "radius_m": M4_LANDING_RADIUS},
         "known_obstacles": [],
