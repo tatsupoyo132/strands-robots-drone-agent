@@ -28,6 +28,8 @@ def make_tools(commands: DroneCommands) -> list:
         Returns position [x, y, z] in metres (world frame, z up, ground at z=0),
         velocity in m/s, roll/pitch/yaw in degrees, whether the drone is on the
         ground, and any fault that requires reset_simulation before flying.
+        Also returns "map": the obstacles the drone's sensors have seen so far, as boxes
+        ("min" and "max" corners [x, y, z] in metres). Places not seen yet may hold obstacles.
         """
         return _result(commands.get_drone_state())
 
@@ -48,6 +50,8 @@ def make_tools(commands: DroneCommands) -> list:
         remaining distance); this is not a fault, and the next command is accepted.
         Returns status "success" when settled within {c.pos_tol} m; otherwise "obstacle_stop", "timeout",
         "collision", "control_error", "out_of_bounds" or "rejected" with a message.
+        Every result also includes "map", the obstacles seen so far (as in get_drone_state), updated by
+        what the sensors saw during this move.
 
         Args:
             x: Target x in metres, within [-{c.target_xy_limit}, {c.target_xy_limit}].
@@ -61,7 +65,7 @@ def make_tools(commands: DroneCommands) -> list:
     def land() -> dict:
         """Land vertically at the current x, y and switch the motors off.
 
-        Returns status "success" once the drone is resting on the ground.
+        Returns status "success" once the drone is resting on the ground, and the map as in get_drone_state.
         """
         return _result(commands.land())
 
