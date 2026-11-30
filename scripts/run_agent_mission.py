@@ -37,11 +37,17 @@ def system_prompt(c: FlightConfig) -> str:
 飛行可能な目標範囲: x, y は [-{c.target_xy_limit}, {c.target_xy_limit}]、z は [{c.target_z_min}, {c.target_z_max}]。
 move_to の時間制限は、移動距離と速度の上限から決まる（ツールの説明を参照）。
 
+地図: get_drone_state・move_to・land の結果には map が付く。map.obstacles は、機体のセンサーで今までに見えた
+障害物を箱（min と max の角の座標 [x, y, z]、単位 m、move_to と同じ座標系）で表したもの。まだ見ていない場所に
+障害物があるかもしれない。機体は移動中に近くの障害物を自分で避けるが、壁のように大きな物は回り込めずに
+止まる（obstacle_stop）ことがある。
+
 ルール:
-- 最初に get_drone_state で現在の状態を確認すること。
+- 最初に get_drone_state で現在の状態と地図を確認すること。
 - ツールは1回に1つずつ呼び、結果の status を確認してから次の行動を決めること。
 - 離陸するときは、現在の x, y のまま move_to で高度を上げること。
-- move_to が success 以外を返したら、get_drone_state で状況を確認し、計画を見直すこと。
+- 経由点は、map に載っている障害物を突き抜けない線になるように決めること。
+- move_to が success 以外を返したら、結果の message・final_state・map を確認し、計画を見直すこと。
 - collision / control_error / out_of_bounds の後は、reset_simulation しないと操作できない。
 - ミッションが完了したら、実行した内容と最終状態を簡潔に報告すること。
 """

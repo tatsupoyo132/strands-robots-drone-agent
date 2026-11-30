@@ -2,6 +2,11 @@
 
 Both execution modes go through this class so they use identical commands,
 validation, outputs and logging.
+
+Every result of get_drone_state, move_to and land carries the drone's map as
+it is at that moment (``map``: the obstacles seen so far by its sensors, as
+boxes; design.md §4, issue #28), so the decision maker always plans with the
+latest map without an extra call.
 """
 
 from __future__ import annotations
@@ -13,6 +18,13 @@ from typing import Any
 
 from drone_agent.flight import FlightSession
 from drone_agent.logger import RunLogger
+from drone_agent.map_summary import obstacle_boxes
+
+MAP_NOTE = (
+    "Obstacles seen so far by the drone's sensors, as boxes: min and max corners [x, y, z] in metres, "
+    "in the same frame as move_to. Gaps too narrow for the drone to fly through are filled in. "
+    "Only what has been seen is listed: places not seen yet may hold obstacles."
+)
 
 
 class DroneCommands:
@@ -49,12 +61,12 @@ class DroneCommands:
                     yaw = math.radians(float(yaw_deg))
                 except (TypeError, ValueError):
                     yaw = float("nan")  # rejected by fly_to with a reason
-            return self.session.fly_to((x, y, z), yaw=yaw, hold_s=hold_s).to_dict()
+            return self.session.fly_to((x, y, z), yaw=yaw, hold_s=hold_s).to_dict() | self._map_payload()
 
         return self._call("move_to", {"x": x, "y": y, "z": z, "yaw_deg": yaw_deg, "hold_s": hold_s}, run)
 
     def land(self) -> dict:
-        return self._call("land", {}, lambda: self.session.land().to_dict())
+        return self._call("land", {}, lambda: self.session.land().to_dict() | self._map_payload())
 
     def reset_simulation(self) -> dict:
         def run() -> dict:
@@ -73,7 +85,11 @@ class DroneCommands:
             "state": self.session.state().to_dict(),
             "on_ground": self.session.on_ground(),
             "fault": self.session.fault,
-        }
+        } | self._map_payload()
+
+    def _map_payload(self) -> dict:
+        """The drone's map as it is now (the whole flight area)."""
+        return {"map": {"note": MAP_NOTE, "obstacles": [b.to_dict() for b in obstacle_boxes(self.session.map)]}}
 
     def _call(self, name: str, inputs: dict, fn: Callable[[], dict]) -> dict:
         n = len(self.history) + 1
