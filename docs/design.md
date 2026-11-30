@@ -1593,18 +1593,19 @@ MVP のログ（§1.4・README「ログ」）を拡張する。§5 の指標を�
 
 ```
 logs/
-  <batch_id>/                       1 回の実行コマンド（同じ条件の試行のまとまり）
+  <batch_id>/                       1 回の実行コマンド（そのコマンドで実行した試行のまとまり）
     <run_id>.jsonl                  1 試行 = 1 ファイル（JSON Lines）
   summary.csv                       全試行の run_end を 1 行ずつ集めたもの（集計スクリプトが作る）
 ```
 
 | ID | 形式 | 例 |
 |---|---|---|
-| `batch_id` | `<UTC時刻>_<ミッション><条件>_<方式>` | `20261201T030000Z_M3b_agent` |
-| `run_id` | `<UTC時刻>_<方式>_<乱数6桁>`（現行どおり） | `20261201T030512Z_agent_3f9a1c` |
+| `batch_id` | `<UTC時刻>_<方式>`（1 回の実行で複数の条件をまとめて回せるので、条件は入れない） | `20261130T104900Z_R0` |
+| `run_id` | `<UTC時刻>_<方式>_<条件>_<乱数6桁>` | `20261130T104902Z_R0_M3-b_a9c3b5` |
 
 - すべてのレコードに `schema_version: 2` を付ける。MVP（`learn/` の旧形式を含む）のログと区別し、集計では version 2 だけを使う（§1.5 の「旧形式ログの混在」への対応）。
-- すべてのレコードに `type`・`run_id`・`wall_time`（UTC）を付ける（現行どおり）。
+- すべてのレコードに `type`・`run_id`・`batch_id`・`wall_time`（UTC）を付ける。
+- 実装：`logger.RunLogger`（`batch_id` を渡すと `logs/<batch_id>/` に書く）、試行は `missions.runner.run_trial`（段階 10-1、2026-11-30）。
 
 ### 6.2 レコードの種類
 
@@ -1626,19 +1627,18 @@ logs/
 | 項目 | 内容 | Notion の要求 |
 |---|---|---|
 | `run_id`、`batch_id` | §6.1 | run_id |
-| `condition` | `mission`（M3/M4）、`variant`（a/b）、`method`（rule_r0 / rule_r1 / agent）、`model`（Agent のみ） | 方式、ミッション |
+| `condition`、`method` | `condition`：`mission`（M3/M4）、`variant`（a/b）、`level`（M4）、`seed`、`name`。`method`：R0 / agent。`model`（Agent のみ、#18） | 方式、ミッション |
 | `seed` | 推定誤差の乱数と -b の配置のずらしに使う seed | seed |
-| `mission_spec` | 判断する側に渡したミッション仕様（JSON）そのもの（§2.2） | 目標 |
-| `environment` | **真の**環境：全物体の位置・寸法、-b の違い（閉じた開口部・地図に無い障害物）の内容と位置。判断する側には渡さない | 初期条件 |
+| `mission` | 判断する側に渡したミッション仕様（JSON）そのもの（§2.2） | 目標 |
+| `true_objects`、`true_layout` | **真の**環境：置いた全物体（-b の違いを含む）の位置・寸法と、M4 の配置（柱の位置、-b の箱、袋小路の y）。判断する側には渡さない | 初期条件 |
 | `initial_state` | 開始時の真値と推定値 | 初期条件 |
-| `flight_config`、`controller_config` | `FlightConfig`・`ControllerConfig` の全値 | 環境・制御器設定 |
-| `observation_config` | 推定誤差モデル（σ・τ・速度ノイズ）、センサー（R/D の別、レイの本数・最大距離）、バッテリーモデルの係数 | 環境・制御器設定 |
-| `safety_config` | 回避の設定（空けておく距離・先を見る距離・一時的な目標の距離・前回の向きの重み）、止まる条件（時間・縮む距離） | 環境・制御器設定 |
-| `prompts` | システムプロンプト、指示文、ツールの説明文（Agent 方式のみ） | モデル/プロンプト |
-| `max_calls`、`mission_time_limit_s` | 呼び出し上限、ミッションの制限時間 | — |
+| `flight_config` | `FlightConfig` の全値（`ControllerConfig`、地図の更新の周期、止まる条件を含む） | 環境・制御器設定 |
+| `onboard_config` | センサー（最大距離、線の仰角）、地図（ボクセル、範囲）、回避（空けておく距離・先を見る距離・一時的な目標の距離・前回の向きの重み など）、障害物の一覧（埋めるすき間・小さい塊）。推定誤差（#7）・バッテリー（#12）は保留中 | 環境・制御器設定 |
+| `prompts` | システムプロンプト、指示文、ツールの説明文（Agent 方式のみ、#18 で追加） | モデル/プロンプト |
+| `max_calls` | 呼び出しの上限（制限時間は `mission.limits.mission_time_s`） | — |
 | `git` | commit と dirty（未コミットの変更があるか） | Git commit |
 | `versions` | Python・strands-agents・strands-robots・mujoco・numpy のバージョン | — |
-| `model_hash` | MuJoCo モデル（MJCF と追加した物体）のハッシュ | — |
+| `model_hash` | MuJoCo モデル（MJCF と追加した物体）のハッシュ（未実装。物体は `true_objects` にすべて残る） | — |
 
 #### `tool_call`
 
@@ -1646,22 +1646,22 @@ logs/
 |---|---|
 | `index`、`name`、`input` | 呼び出し順、ツール名、入力（現行どおり） |
 | `output` | **判断する側に返した JSON そのもの**（推定値・センサー値を含む）。Notion の「Agent へ渡した観測データ」に当たる |
-| `sim_time_start`、`sim_time_end`、`sim_elapsed_s`、`mission_time_s` | 物理時間 |
+| `sim_time_start`、`sim_time_end`、`sim_elapsed_s` | 物理時間（`mission_time_s` は出力の整理とあわせて #18 で） |
 | `wall_ms` | ツールの実行にかかった実時間 |
 | `true_state_end` | コマンド終了時の真値（分析用。判断する側には返していない） |
-| `internal` | 出力から外した制御の内部値：`control_steps`、`saturated_steps`、`max_tilt_deg`（§4.2） |
+| `internal` | 飛行系コマンドのとき、出力から外した値：制御の内部値 `control_steps`・`saturated_steps`・`max_tilt_deg`（§4.2）、回避の判定の回数 `avoidance`、真の一番近づいた距離 `clearance`。判断する側には返さない（2026-11-30 に出力から外した） |
 
 #### `state`（25 Hz）
 
 | 項目 | 内容 |
 |---|---|
 | `t` | 物理時間 |
-| `true` | 真の位置・速度・姿勢（度）・角速度 |
-| `est` | 推定位置・推定速度（Flight Controller が使った値） |
+| `pos`、`vel`、`rpy_deg`、`ang_vel` | 真の位置・速度・姿勢（度）・角速度 |
+| `est` | 推定位置・推定速度（保留中、#7） |
 | `setpoint`、`setpoint_yaw_deg` | 目標値 |
 | `thrust_cmd`、`torque_cmd`、`rotor_thrusts`、`saturated` | 制御の内部値（現行どおり） |
-| `min_obstacle_dist_m` | 真の、重心から最も近い障害物表面までの距離（地面を除く） |
-| `battery_pct` | バッテリー残量 |
+| `clearance_m`、`nearest_object` | 真の、重心から最も近い障害物表面までの距離（地面を除く）と、その物体 |
+| `battery_pct` | バッテリー残量（保留中、#12） |
 
 #### `event`
 
@@ -1721,9 +1721,9 @@ Agent は計画を明示的に宣言しないので、**行動から**判定す�
 
 | 変更点 | 現行 |
 |---|---|
-| `batch_id` のディレクトリに分け、`schema_version: 2` を付ける | `logs/` 直下、バージョンなし |
+| `batch_id` のディレクトリに分け、`schema_version: 2` を付ける（**済み**、段階 10-1） | `logs/` 直下、バージョンなし |
 | `run_start` に条件・seed・ミッション仕様・真の環境・観測/安全の設定・ツール説明・モデルのハッシュを追加 | 一部のみ（seed は null） |
-| `tool_call` に `true_state_end`・`internal`・`mission_time_s` を追加 | 出力に内部値が混ざっている |
+| `tool_call` に `true_state_end`・`internal` を追加し、出力から内部値を外す（**済み**、段階 10-1。`mission_time_s` は #18） | 出力に内部値が混ざっている |
 | `state` に真値と推定値を分けて記録し、最小障害物距離・バッテリーを追加 | 真値のみ |
 | `event` と `replan` のレコードを新設 | なし |
 | `summary.csv` を作る集計スクリプトを用意する | `report.py` はコンソール表示のみ |

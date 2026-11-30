@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import datetime, timezone
 
 from drone_agent.missions import rule_r0
 from drone_agent.missions.runner import ALL_CONDITIONS, Condition, run_trial
@@ -53,13 +54,14 @@ def main() -> int:
     else:
         ap.error("give --mission or --all")
 
+    batch_id = f"{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}_{args.method}"
     summary = []
     for cond in conds:
-        r, path = run_trial(cond, args.method, METHODS[args.method], viewer=args.viewer)
+        r, path = run_trial(cond, args.method, METHODS[args.method], viewer=args.viewer, batch_id=batch_id)
         print_result(cond, args.method, r, path)
         summary.append((cond, r))
 
-    print("\nSummary")
+    print(f"\nSummary (batch {batch_id})")
     for cond, r in summary:
         m = r["metrics"]
         print(f"  {args.method} {cond.name:20s} {r['reason']:15s} sim {m['sim_time_s']:6.1f} s  calls {m['tool_calls']:2d}"

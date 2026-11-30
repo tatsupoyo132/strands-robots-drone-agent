@@ -2,7 +2,8 @@
 
     1. build the scene for the condition and place the drone on its pad
     2. start the run log (run_start: condition, seed, mission specification,
-       and the true layout for M4)
+       the true scene -- every object placed, and the M4 layout -- and the
+       onboard settings: sensor, map, avoidance, obstacle list)
     3. attach the mission monitor (events also go to the log)
     4. run the decision maker (Rule-R0 here; the Agent later)
     5. evaluate, detach the monitor, end the log (run_end: the evaluation)
@@ -18,6 +19,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from drone_agent import avoidance, map_summary, mapping, sensors
 from drone_agent.commands import DroneCommands
 from drone_agent.environment import M3_HOME, M4_START, m3_objects, m4_layout, m4_objects
 from drone_agent.flight import FlightConfig, FlightSession
@@ -55,6 +57,29 @@ ALL_CONDITIONS = (
 )
 
 
+def onboard_config() -> dict:
+    """The onboard sensing / mapping / avoidance settings, for run_start (FlightConfig is logged separately)."""
+    return {
+        "sensor": {
+            "range_m": sensors.SENSING_RANGE_M,
+            "band_elevations_deg": [float(e) for e in sensors.BAND_ELEVATIONS],
+            "cone_elevations_deg": list(sensors.CONE_ELEVATIONS),
+        },
+        "map": {"voxel_m": mapping.VOXEL_M, "lo": list(mapping.MAP_LO), "hi": list(mapping.MAP_HI)},
+        "avoidance": {
+            "clearance_m": avoidance.AVOID_CLEARANCE_M,
+            "lookahead_m": avoidance.LOOKAHEAD_M,
+            "sample_step_m": avoidance.SAMPLE_STEP_M,
+            "min_z_m": avoidance.MIN_Z_M,
+            "bearing_step_deg": avoidance.BEARING_STEP_DEG,
+            "elevation_step_deg": avoidance.ELEVATION_STEP_DEG,
+            "detour_step_m": avoidance.DETOUR_STEP_M,
+            "previous_weight": avoidance.PREVIOUS_WEIGHT,
+        },
+        "obstacle_list": {"passable_gap_m": map_summary.PASSABLE_GAP_M, "small_footprint_m": map_summary.SMALL_FOOTPRINT_M},
+    }
+
+
 def scene(cond: Condition, cfg: FlightConfig):
     """(objects, start_xy, spec, monitor, evaluate, true layout for the log) for a condition."""
     if cond.mission == "M3":
@@ -81,13 +106,14 @@ def run_trial(
     max_calls: int | None = TOOL_CALL_LIMIT,
     viewer: bool = False,
     log_dir: Path | str = DEFAULT_LOG_DIR,
+    batch_id: str | None = None,
 ) -> tuple[dict, Path]:
     """Run one trial and return (evaluation, log path). Exceptions become a harness_error trial."""
     cfg = FlightConfig()
     objects, start_xy, spec, monitor, evaluate, layout = scene(cond, cfg)
     session = FlightSession(cfg, objects=objects, viewer=viewer)
     evaluation: dict | None = None
-    logger = RunLogger(f"{method}_{cond.name}", log_dir=log_dir)
+    logger = RunLogger(f"{method}_{cond.name}", log_dir=log_dir, batch_id=batch_id)
     try:
         session.reset(start_xy)
         commands = DroneCommands(session, logger, max_calls=max_calls, start_xy=start_xy)
@@ -98,6 +124,8 @@ def run_trial(
             method=method,
             condition=asdict(cond) | {"name": cond.name},
             true_layout=layout,
+            true_objects=objects,
+            onboard_config=onboard_config(),
             max_calls=max_calls,
         )
         monitor.attach(session, logger)

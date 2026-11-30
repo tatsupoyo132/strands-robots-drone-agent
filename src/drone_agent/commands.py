@@ -47,6 +47,7 @@ class DroneCommands:
         self.start_xy = start_xy
         self.on_budget_exhausted: Callable[[], None] | None = None
         self.history: list[dict[str, Any]] = []
+        self._internal: dict | None = None  # log-only details of the running command
 
     # ------------------------------------------------------------ commands
 
@@ -61,12 +62,12 @@ class DroneCommands:
                     yaw = math.radians(float(yaw_deg))
                 except (TypeError, ValueError):
                     yaw = float("nan")  # rejected by fly_to with a reason
-            return self.session.fly_to((x, y, z), yaw=yaw, hold_s=hold_s).to_dict() | self._map_payload()
+            return self._flight_output(self.session.fly_to((x, y, z), yaw=yaw, hold_s=hold_s))
 
         return self._call("move_to", {"x": x, "y": y, "z": z, "yaw_deg": yaw_deg, "hold_s": hold_s}, run)
 
     def land(self) -> dict:
-        return self._call("land", {}, lambda: self.session.land().to_dict() | self._map_payload())
+        return self._call("land", {}, lambda: self._flight_output(self.session.land()))
 
     def reset_simulation(self) -> dict:
         def run() -> dict:
@@ -87,12 +88,18 @@ class DroneCommands:
             "fault": self.session.fault,
         } | self._map_payload()
 
+    def _flight_output(self, result) -> dict:
+        """Output of a flight command for the decision maker; control internals go to the log only."""
+        self._internal = result.internal_dict()
+        return result.to_dict() | self._map_payload()
+
     def _map_payload(self) -> dict:
         """The drone's map as it is now (the whole flight area)."""
         return {"map": {"note": MAP_NOTE, "obstacles": [b.to_dict() for b in obstacle_boxes(self.session.map)]}}
 
     def _call(self, name: str, inputs: dict, fn: Callable[[], dict]) -> dict:
         n = len(self.history) + 1
+        self._internal = None
         sim_t0 = self.session.state().time
         wall_t0 = time.perf_counter()
         if self.max_calls is not None and n > self.max_calls:
@@ -102,12 +109,16 @@ class DroneCommands:
                 output = fn()
             except Exception as e:  # surface to the caller and log instead of crashing the run
                 output = {"status": "internal_error", "message": f"{type(e).__name__}: {e}"}
-        sim_t1 = self.session.state().time
+        end = self.session.state()  # true state (the position estimate error is on hold, #7)
+        sim_t1 = end.time
+        internal, self._internal = self._internal, None
         record = {
             "index": n,
             "name": name,
             "input": inputs,
-            "output": output,
+            "output": output,  # exactly what the decision maker got
+            "internal": internal,  # log only (flight commands)
+            "true_state_end": end.to_dict(),
             "sim_time_start": round(sim_t0, 4),
             "sim_time_end": round(sim_t1, 4),
             # reset rewinds the sim clock; it consumes no flight time.

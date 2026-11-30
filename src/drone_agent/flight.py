@@ -125,15 +125,23 @@ class FlightResult:
         return self.status is FlightStatus.SUCCESS
 
     def to_dict(self) -> dict:
+        """What the decision maker gets back (design.md §4). Control internals are in internal_dict()."""
         return {
             "status": self.status.value,
             "message": self.message,
             "final_state": self.final_state.to_dict(),
             "sim_elapsed_s": round(self.sim_elapsed_s, 3),
+            **({"stuck": self.stuck} if self.stuck is not None else {}),
+        }
+
+    def internal_dict(self) -> dict:
+        """Kept for the log only: control internals, avoidance decisions, true closest approach."""
+        return {
             "control_steps": self.control_steps,
             "max_tilt_deg": round(self.max_tilt_deg, 2),
             "saturated_steps": self.saturated_steps,
-            **({"stuck": self.stuck} if self.stuck is not None else {}),
+            "avoidance": dict(self.avoidance),
+            "clearance": self.clearance.to_dict(),
         }
 
 
