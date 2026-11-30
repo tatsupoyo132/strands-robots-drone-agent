@@ -129,6 +129,7 @@ def run_trial(
             max_calls=max_calls,
         )
         monitor.attach(session, logger)
+        commands.listeners.append(monitor.command)
         try:
             extra = execute(spec, commands) or {}
             evaluation = evaluate(spec, commands, monitor)

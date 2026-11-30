@@ -48,6 +48,8 @@ class DroneCommands:
         self.on_budget_exhausted: Callable[[], None] | None = None
         self.history: list[dict[str, Any]] = []
         self._internal: dict | None = None  # log-only details of the running command
+        # Called with each finished call's record (after it is logged), e.g. the mission monitor.
+        self.listeners: list[Callable[[dict], None]] = []
 
     # ------------------------------------------------------------ commands
 
@@ -128,6 +130,8 @@ class DroneCommands:
         self.history.append(record)
         if self.logger:
             self.logger.event("tool_call", **record)
+        for listen in self.listeners:
+            listen(record)
         if self.max_calls is not None and n == self.max_calls and self.on_budget_exhausted:
             self.on_budget_exhausted()
         return output

@@ -1665,17 +1665,19 @@ logs/
 
 #### `event`
 
+実装：飛行中の出来事は記録係（`missions/monitor.py`）が制御の 1 ステップごとに、コマンドの結果に関わる出来事（`obstacle_stop`・`fault`・`closest_approach`）は `DroneCommands` の `listeners` からコマンドの終了時に受け取って書く（段階 9-2・10-2）。`is_variant_difference` を「止まった位置で一番近い物体が -b の違い」としたのは、M4 難しい版の袋小路の脇に -b の仮設フェンスがつながっていて、「3 m 以内」のような距離の決まりだと、-a でも起きる袋小路での停止まで -b のせいと数えてしまうため。M4 簡易版 -b（seed 1001）のように、-b の箱を避けた結果として別の所（塀の前）で止まった場合は数えない（`variant_distance_m` で分析できる）。
+
 `kind` で種類を分ける。どれも真値で判定し、物理時間 `t` と真の位置を付ける。
 
 | `kind` | 書くとき | 主な項目 | 使う指標 |
 |---|---|---|---|
-| `contact` | 地面以外との接触が始まったとき、0.5 m/s を超えて接地したとき | 相手の物体名、接触時の速さ | ② 衝突 |
-| `closest_approach` | 飛行系コマンドの終了時 | そのコマンド中の障害物までの真の最小距離、相手の物体名、時刻、位置（`FlightResult.clearance`）。試行の終了時に試行全体の最小も書く（`FlightSession.trial_clearance`） | 回避の確認（§3.7 の 5・7） |
-| `obstacle_stop` | 機体が避けても進めず止まったとき | 止まった理由、位置、**真の**周りの物体名と距離、`is_variant_difference`（-b の違いの近くで止まったか） | ⑤ 回復、⑥ -b の内訳 |
+| `contact` | （`fault` にまとめた。衝突は fault なので、その時点でミッションが終わる。相手の物体名は `fault` のメッセージに入る） | — | ② 衝突 |
+| `closest_approach` | 飛行系コマンドの終了時 | そのコマンド中の障害物までの真の最小距離、相手の物体名、その時刻と位置、コマンドの番号（`tool_call.internal.clearance` から。試行全体の最小は `run_end` の `metrics.min_clearance`） | 回避の確認（§3.7 の 5・7） |
+| `obstacle_stop` | `move_to` が `obstacle_stop` を返したとき | 止まった位置と目標、理由（`stuck.reason`）、**真の**周りの物体名と距離（近い順に 3 つ）、`is_variant_difference`（止まった位置で一番近い物体が -b の違い `variant_b_*` か）、`variant_distance_m`（-b の違いまでの距離） | ⑤ 回復、⑥ -b の内訳 |
 | `opening_crossing` | 開口部の面（屋内側の壁の面）を、開口部の長方形の中で横切ったとき（M3） | 開口部の名前、向き（進入 / 退出） | M3 の判定 |
 | `task_done` | 点検・確認の条件が、決めた時間（3 s・5 s）途切れずに続いたとき | 作業の名前（T1・T2・confirm target）、留まった時間 | M3・M4 の判定、作業の達成数。条件が続いた最長の時間は判定の結果（`longest_hold_s`）に残す |
 | `pipe_crossed` / `gate_passed` | 配管（x = −1）を東へ越えたとき / 塀の門（x = 8、y 2〜5）を東へ通ったとき（M4） | 時刻、位置 | M4 の判定（確認より前に通ったか） |
-| `fault` | fault が起きたとき | 種類、理由 | 終了理由 |
+| `fault` | `move_to`・`land` が fault（`collision`・`control_error`・`out_of_bounds`）を返したとき | 種類、メッセージ（衝突なら相手の物体名）、コマンドの番号 | ② 衝突、終了理由 |
 
 #### `agent`（Agent 方式のみ）
 
