@@ -1598,7 +1598,9 @@ MVP のログ（§1.4・README「ログ」）を拡張する。§5 の指標を�
 logs/
   <batch_id>/                       1 回の実行コマンド（そのコマンドで実行した試行のまとまり）
     <run_id>.jsonl                  1 試行 = 1 ファイル（JSON Lines）
-  summary.csv                       全試行の run_end を 1 行ずつ集めたもの（集計スクリプトが作る）
+  <batch_id>/batch.json             そのバッチの引数・未コミットの変更の有無・試行の一覧（run_experiment.py が作る）
+  summary.csv                       全試行の指標を 1 行ずつ集めたもの（summarize.py が作る）
+  summary.md                        条件ごとの表・-b の内訳・seed ごとのペア比較（summarize.py が作る）
 ```
 
 | ID | 形式 | 例 |
@@ -1996,8 +1998,9 @@ src/drone_agent/
   logger.py       （変更）§6 のスキーマ
 scripts/
   measure_prereq.py   （新規）§3.7 のミッション前の実測（Bedrock を使わない）
-  run_experiment.py   （新規）--mission M3 --variant b --method agent --seeds 1001-1005 --model ...
-  summarize.py        （新規）summary.csv と集計表を作る
+  run_experiment.py   （新規）バッチの実行：--conditions all --method R0 --seeds 1001-1010（Agent は #18 で追加）
+  summarize.py        （新規）summary.csv と集計表（summary.md）を作る。未コミットの変更がある試行・実験装置の例外は除く
+  plot_trial.py       （新規）1 試行を上から見た図（真の配置、機体の地図、軌跡、目標、止まった所・作業・開口部の通過）
 tests/                （新規）Bedrock を使わない単体テスト
 ```
 
