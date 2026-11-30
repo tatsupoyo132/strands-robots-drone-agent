@@ -42,11 +42,13 @@ class Condition:
     mission: str  # "M3" | "M4"
     variant: str = "a"  # "a" as mapped, "b" differs from the map
     level: str = "easy"  # M4 only: "easy" | "hard"
-    seed: int = 1001  # M4 only: the woods' layout
+    seed: int = 1001  # M4: the woods' layout; M3: only pairs the trials (its scene does not change)
 
     @property
     def name(self) -> str:
-        return f"M3-{self.variant}" if self.mission == "M3" else f"M4-{self.level}-{self.variant}-s{self.seed}"
+        if self.mission == "M3":
+            return f"M3-{self.variant}-s{self.seed}"
+        return f"M4-{self.level}-{self.variant}-s{self.seed}"
 
 
 ALL_CONDITIONS = (
@@ -109,6 +111,7 @@ def run_trial(
     viewer: bool = False,
     log_dir: Path | str = DEFAULT_LOG_DIR,
     batch_id: str | None = None,
+    extra_meta: dict | None = None,
 ) -> tuple[dict, Path]:
     """Run one trial and return (evaluation, log path). Exceptions become a harness_error trial."""
     cfg = FlightConfig()
@@ -122,13 +125,14 @@ def run_trial(
         logger.start(
             session,
             spec,
-            seed=cond.seed if cond.mission == "M4" else None,
+            seed=cond.seed,
             method=method,
             condition=asdict(cond) | {"name": cond.name},
             true_layout=layout,
             true_objects=objects,
             onboard_config=onboard_config(),
             max_calls=max_calls,
+            **(extra_meta or {}),
         )
         monitor.attach(session, logger)
         commands.listeners.append(monitor.command)
