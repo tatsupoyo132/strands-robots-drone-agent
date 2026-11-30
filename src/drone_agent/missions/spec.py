@@ -4,7 +4,7 @@ A mission specification holds only what an operator would know before the
 flight. The same specification (a JSON-ready dict) is used
 
     * by the Agent: appended to the mission instruction at the start;
-    * by the rule-based methods (Rule-R0 / R1): to build their waypoints;
+    * by the rule-based method (Rule-R0): to build its waypoints;
     * by the success evaluation: as the reference (judged on true values);
     * in the log (run_start), to show every method was told the same.
 

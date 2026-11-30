@@ -4,7 +4,7 @@
     2. start the run log (run_start: condition, seed, mission specification,
        and the true layout for M4)
     3. attach the mission monitor (events also go to the log)
-    4. run the decision maker (Rule-R0 here; Rule-R1 and the Agent later)
+    4. run the decision maker (Rule-R0 here; the Agent later)
     5. evaluate, detach the monitor, end the log (run_end: the evaluation)
 
 Every method goes through the same steps, the same DroneCommands and the
