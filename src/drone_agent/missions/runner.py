@@ -1,0 +1,122 @@
+"""Running one M3 / M4 trial for any decision maker (design.md §2.2, §6).
+
+    1. build the scene for the condition and place the drone on its pad
+    2. start the run log (run_start: condition, seed, mission specification,
+       and the true layout for M4)
+    3. attach the mission monitor (events also go to the log)
+    4. run the decision maker (Rule-R0 here; the Agent later)
+    5. evaluate, detach the monitor, end the log (run_end: the evaluation)
+
+Every method goes through the same steps, the same DroneCommands and the
+same evaluation, so only the decision maker differs.
+"""
+
+from __future__ import annotations
+
+import traceback
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from drone_agent.commands import DroneCommands
+from drone_agent.environment import M3_HOME, M4_START, m3_objects, m4_layout, m4_objects
+from drone_agent.flight import FlightConfig, FlightSession
+from drone_agent.logger import DEFAULT_LOG_DIR, RunLogger
+from drone_agent.missions import m3_inspection, m4_search
+from drone_agent.missions.spec import m3_spec, m4_spec
+
+# Tool-call budget per trial (an experiment safeguard, not told to the decision maker; design.md §2.2,
+# §7.4): max(Rule-R0's calls x 4, 60) -> M3 12 x 4 = 48, M4 5 x 4 = 20 -> 60.
+TOOL_CALL_LIMIT = 60
+
+# execute(spec, commands) runs the decision maker and may return extra metrics.
+Executor = Callable[[dict, DroneCommands], dict | None]
+
+
+@dataclass(frozen=True)
+class Condition:
+    mission: str  # "M3" | "M4"
+    variant: str = "a"  # "a" as mapped, "b" differs from the map
+    level: str = "easy"  # M4 only: "easy" | "hard"
+    seed: int = 1001  # M4 only: the woods' layout
+
+    @property
+    def name(self) -> str:
+        return f"M3-{self.variant}" if self.mission == "M3" else f"M4-{self.level}-{self.variant}-s{self.seed}"
+
+
+ALL_CONDITIONS = (
+    Condition("M3", "a"),
+    Condition("M3", "b"),
+    Condition("M4", "a", "easy"),
+    Condition("M4", "b", "easy"),
+    Condition("M4", "a", "hard"),
+    Condition("M4", "b", "hard"),
+)
+
+
+def scene(cond: Condition, cfg: FlightConfig):
+    """(objects, start_xy, spec, monitor, evaluate, true layout for the log) for a condition."""
+    if cond.mission == "M3":
+        spec = m3_spec(cfg)
+        return m3_objects(cond.variant), M3_HOME, spec, m3_inspection.M3Monitor(spec=spec), m3_inspection.evaluate, None
+    if cond.mission == "M4":
+        spec = m4_spec(cond.level, cfg)
+        layout = asdict(m4_layout(cond.seed, cond.level))
+        return (
+            m4_objects(cond.variant, cond.seed, cond.level),
+            M4_START,
+            spec,
+            m4_search.M4Monitor(spec=spec),
+            m4_search.evaluate,
+            layout,
+        )
+    raise ValueError(f"unknown mission {cond.mission!r}")
+
+
+def run_trial(
+    cond: Condition,
+    method: str,
+    execute: Executor,
+    max_calls: int | None = TOOL_CALL_LIMIT,
+    viewer: bool = False,
+    log_dir: Path | str = DEFAULT_LOG_DIR,
+) -> tuple[dict, Path]:
+    """Run one trial and return (evaluation, log path). Exceptions become a harness_error trial."""
+    cfg = FlightConfig()
+    objects, start_xy, spec, monitor, evaluate, layout = scene(cond, cfg)
+    session = FlightSession(cfg, objects=objects, viewer=viewer)
+    evaluation: dict | None = None
+    logger = RunLogger(f"{method}_{cond.name}", log_dir=log_dir)
+    try:
+        session.reset(start_xy)
+        commands = DroneCommands(session, logger, max_calls=max_calls, start_xy=start_xy)
+        logger.start(
+            session,
+            spec,
+            seed=cond.seed if cond.mission == "M4" else None,
+            method=method,
+            condition=asdict(cond) | {"name": cond.name},
+            true_layout=layout,
+            max_calls=max_calls,
+        )
+        monitor.attach(session, logger)
+        try:
+            extra = execute(spec, commands) or {}
+            evaluation = evaluate(spec, commands, monitor)
+            evaluation["metrics"].update(extra)
+        except Exception as e:
+            logger.event("error", error=f"{type(e).__name__}: {e}", traceback=traceback.format_exc())
+            evaluation = evaluate(spec, commands, monitor)
+            evaluation["success"] = False
+            evaluation["reason"] = "harness_error"
+            evaluation["error"] = f"{type(e).__name__}: {e}"
+        finally:
+            monitor.detach()
+            clearance = session.trial_clearance
+            if evaluation is not None:
+                evaluation["metrics"]["min_clearance"] = clearance.to_dict()
+    finally:
+        logger.end(session, evaluation or {"success": False, "reason": "harness_error"})
+        session.close()
+    return evaluation, logger.path
