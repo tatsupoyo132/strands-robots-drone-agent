@@ -1,9 +1,13 @@
-"""JSONL run logger.
+"""JSONL run logger (schema version 2, design.md §6).
 
-One file per run: ``logs/<run_id>.jsonl``. Record types:
-    run_start     metadata: mode, mission, configs, git commit, package versions
-    tool_call     high-level command input/output (written by DroneCommands)
-    state         sampled drone state + control signals during commands
+One file per run: ``logs/<batch_id>/<run_id>.jsonl`` (``logs/<run_id>.jsonl``
+without a batch). Every record carries ``schema_version``, ``type``,
+``run_id``, ``batch_id`` and ``wall_time``. Record types:
+    run_start     metadata: mode, mission, condition, configs, git commit, package versions
+    tool_call     command input, the output returned to the decision maker, and what is
+                  kept for the log only (internal values, true end state) -- by DroneCommands
+    state         sampled true drone state, control signals and true clearance (25 Hz)
+    event         mission events while flying (missions.monitor)
     agent         agent messages / usage (agent mode only)
     run_end       outcome, termination reason, metrics
 """
@@ -29,6 +33,7 @@ from drone_agent.state import DroneState
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_LOG_DIR = REPO_ROOT / "logs"
+SCHEMA_VERSION = 2
 
 
 def _json_default(o: Any):
@@ -69,20 +74,32 @@ def _versions() -> dict:
 
 
 class RunLogger:
-    def __init__(self, mode: str, log_dir: Path | str = DEFAULT_LOG_DIR, state_hz: float = 25.0):
+    def __init__(
+        self, mode: str, log_dir: Path | str = DEFAULT_LOG_DIR, state_hz: float = 25.0, batch_id: str | None = None
+    ):
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         self.run_id = f"{stamp}_{mode}_{uuid.uuid4().hex[:6]}"
         self.mode = mode
-        self.path = Path(log_dir) / f"{self.run_id}.jsonl"
+        self.batch_id = batch_id
+        base = Path(log_dir) / batch_id if batch_id else Path(log_dir)
+        self.path = base / f"{self.run_id}.jsonl"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._f = self.path.open("w", encoding="utf-8")
         self._state_period = 1.0 / state_hz
         self._next_state_t = -np.inf
+        self._clearance = None  # the session's ClearanceMonitor, set by start()
 
     # ------------------------------------------------------------ records
 
     def event(self, type_: str, **fields: Any) -> None:
-        rec = {"type": type_, "run_id": self.run_id, "wall_time": datetime.now(timezone.utc).isoformat(), **fields}
+        rec = {
+            "schema_version": SCHEMA_VERSION,
+            "type": type_,
+            "run_id": self.run_id,
+            "batch_id": self.batch_id,
+            "wall_time": datetime.now(timezone.utc).isoformat(),
+            **fields,
+        }
         self._f.write(json.dumps(rec, default=_json_default, ensure_ascii=False) + "\n")
         self._f.flush()
 
@@ -90,6 +107,7 @@ class RunLogger:
         """Write run metadata and start sampling the session's control loop."""
         session.on_step = self._on_step
         self._next_state_t = -np.inf
+        self._clearance = getattr(session, "clearance_monitor", None)
         self.event(
             "run_start",
             mode=self.mode,
@@ -129,4 +147,14 @@ class RunLogger:
             torque_cmd=np.round(out.torque_cmd, 5),
             rotor_thrusts=np.round(out.mix.thrusts, 4),
             saturated=out.mix.saturated,
+            **self._clearance_fields(s),
         )
+
+    def _clearance_fields(self, s: DroneState) -> dict:
+        """True distance to the nearest obstacle surface now (None without obstacles)."""
+        if self._clearance is None:
+            return {}
+        c = self._clearance.measure(s.pos, s.time)
+        if not np.isfinite(c.distance_m):
+            return {"clearance_m": None, "nearest_object": None}
+        return {"clearance_m": round(c.distance_m, 3), "nearest_object": c.object}

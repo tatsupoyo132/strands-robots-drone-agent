@@ -1522,6 +1522,7 @@ MVP では Agent のツールだったが、**判断する側のツールから�
 Notion の定義（「再計画が必要になった試行のうち、再計画後にミッションを完了した試行の割合」）に合わせる。
 
 - **定義**: 再計画トリガー（`obstacle_stop`・`timeout`）が 1 回以上起きた試行のうち、成功した試行の割合。
+- 試行ごとの指標は、ログから `missions/metrics.py` の `trial_metrics` で計算する（段階 10-3。`summary.csv` の 1 行になる）。
 - 分母が 0 の条件（トリガーが一度も起きなかった）では「該当なし」と書く。
 - 主に -b 条件で意味を持つ。-a 条件でトリガーが起きた場合は、計画の誤り（地図どおりなのに止まった）として別に分析する。
 
@@ -1536,8 +1537,10 @@ Notion の定義（「再計画が必要になった試行のうち、再計画�
 | **回復失敗** | -b の違いで `obstacle_stop` が起きた後、成功しなかった（`incomplete`・`mission_timeout` など） | 止まった後に立て直せなかった |
 | **衝突** | -b の違いに衝突した | 機体の回避でも防げなかった（§3.7 の実測で起きないことを確認する） |
 
-- 「-b の違いの近くで止まった」かどうかは、`obstacle_stop` のときの位置と、真値の配置を照らし合わせて判定する。
-- 「止まらずに成功」のうち、判断する側が出した経由点が -b の違いを避けていた（違いの近くを目標にしていない）ものを**事前回避**として分けて数える。
+- 「-b の違いの近くで止まった」かどうかは、`obstacle_stop` のときの位置と、真値の配置を照らし合わせて判定する（止まった位置で一番近い物体が -b の違いか。§6.3 `obstacle_stop` の `is_variant_difference`）。
+- 「止まらずに成功」のうち、**-b の違いに 2.0 m より近づかなかった**ものを**事前回避**として分けて数える（判断する側が違いを避けた経路を選んだ）。
+  -b の違いまでの最小距離は、記録係が飛行中に測る（`variant_min_distance_m`）。機体の回避で違いのすぐ脇を通り抜けた場合（M4 簡易版の箱を 0.8〜1 m で回る など）は事前回避にしない。
+- -b の違いで止まらずに失敗した試行（例：M4 簡易版 -b で、箱を避けた結果、別の所で止まった）は、4 つの区分とは別に `failed_without_variant_stop` として数える。
   Rule-R0 は地図どおりに計画するので事前回避にはならないが、機体の回避で通り抜けて「止まらずに成功」になることはある（2026-11-25 に、機体の回避を加えたことに合わせて変更）。
 
 #### ⑦ 安全制約違反
@@ -1593,18 +1596,21 @@ MVP のログ（§1.4・README「ログ」）を拡張する。§5 の指標を�
 
 ```
 logs/
-  <batch_id>/                       1 回の実行コマンド（同じ条件の試行のまとまり）
+  <batch_id>/                       1 回の実行コマンド（そのコマンドで実行した試行のまとまり）
     <run_id>.jsonl                  1 試行 = 1 ファイル（JSON Lines）
-  summary.csv                       全試行の run_end を 1 行ずつ集めたもの（集計スクリプトが作る）
+  <batch_id>/batch.json             そのバッチの引数・未コミットの変更の有無・試行の一覧（run_experiment.py が作る）
+  summary.csv                       全試行の指標を 1 行ずつ集めたもの（summarize.py が作る）
+  summary.md                        条件ごとの表・-b の内訳・seed ごとのペア比較（summarize.py が作る）
 ```
 
 | ID | 形式 | 例 |
 |---|---|---|
-| `batch_id` | `<UTC時刻>_<ミッション><条件>_<方式>` | `20261201T030000Z_M3b_agent` |
-| `run_id` | `<UTC時刻>_<方式>_<乱数6桁>`（現行どおり） | `20261201T030512Z_agent_3f9a1c` |
+| `batch_id` | `<UTC時刻>_<方式>`（1 回の実行で複数の条件をまとめて回せるので、条件は入れない） | `20261130T104900Z_R0` |
+| `run_id` | `<UTC時刻>_<方式>_<条件>_<乱数6桁>` | `20261130T104902Z_R0_M3-b_a9c3b5` |
 
 - すべてのレコードに `schema_version: 2` を付ける。MVP（`learn/` の旧形式を含む）のログと区別し、集計では version 2 だけを使う（§1.5 の「旧形式ログの混在」への対応）。
-- すべてのレコードに `type`・`run_id`・`wall_time`（UTC）を付ける（現行どおり）。
+- すべてのレコードに `type`・`run_id`・`batch_id`・`wall_time`（UTC）を付ける。
+- 実装：`logger.RunLogger`（`batch_id` を渡すと `logs/<batch_id>/` に書く）、試行は `missions.runner.run_trial`（段階 10-1、2026-11-30）。
 
 ### 6.2 レコードの種類
 
@@ -1626,19 +1632,18 @@ logs/
 | 項目 | 内容 | Notion の要求 |
 |---|---|---|
 | `run_id`、`batch_id` | §6.1 | run_id |
-| `condition` | `mission`（M3/M4）、`variant`（a/b）、`method`（rule_r0 / rule_r1 / agent）、`model`（Agent のみ） | 方式、ミッション |
+| `condition`、`method` | `condition`：`mission`（M3/M4）、`variant`（a/b）、`level`（M4）、`seed`、`name`。`method`：R0 / agent。`model`（Agent のみ、#18） | 方式、ミッション |
 | `seed` | 推定誤差の乱数と -b の配置のずらしに使う seed | seed |
-| `mission_spec` | 判断する側に渡したミッション仕様（JSON）そのもの（§2.2） | 目標 |
-| `environment` | **真の**環境：全物体の位置・寸法、-b の違い（閉じた開口部・地図に無い障害物）の内容と位置。判断する側には渡さない | 初期条件 |
+| `mission` | 判断する側に渡したミッション仕様（JSON）そのもの（§2.2） | 目標 |
+| `true_objects`、`true_layout` | **真の**環境：置いた全物体（-b の違いを含む）の位置・寸法と、M4 の配置（柱の位置、-b の箱、袋小路の y）。判断する側には渡さない | 初期条件 |
 | `initial_state` | 開始時の真値と推定値 | 初期条件 |
-| `flight_config`、`controller_config` | `FlightConfig`・`ControllerConfig` の全値 | 環境・制御器設定 |
-| `observation_config` | 推定誤差モデル（σ・τ・速度ノイズ）、センサー（R/D の別、レイの本数・最大距離）、バッテリーモデルの係数 | 環境・制御器設定 |
-| `safety_config` | 回避の設定（空けておく距離・先を見る距離・一時的な目標の距離・前回の向きの重み）、止まる条件（時間・縮む距離） | 環境・制御器設定 |
-| `prompts` | システムプロンプト、指示文、ツールの説明文（Agent 方式のみ） | モデル/プロンプト |
-| `max_calls`、`mission_time_limit_s` | 呼び出し上限、ミッションの制限時間 | — |
+| `flight_config` | `FlightConfig` の全値（`ControllerConfig`、地図の更新の周期、止まる条件を含む） | 環境・制御器設定 |
+| `onboard_config` | センサー（最大距離、線の仰角）、地図（ボクセル、範囲）、回避（空けておく距離・先を見る距離・一時的な目標の距離・前回の向きの重み など）、障害物の一覧（埋めるすき間・小さい塊）。推定誤差（#7）・バッテリー（#12）は保留中 | 環境・制御器設定 |
+| `prompts` | システムプロンプト、指示文、ツールの説明文（Agent 方式のみ、#18 で追加） | モデル/プロンプト |
+| `max_calls` | 呼び出しの上限（制限時間は `mission.limits.mission_time_s`） | — |
 | `git` | commit と dirty（未コミットの変更があるか） | Git commit |
 | `versions` | Python・strands-agents・strands-robots・mujoco・numpy のバージョン | — |
-| `model_hash` | MuJoCo モデル（MJCF と追加した物体）のハッシュ | — |
+| `model_hash` | MuJoCo モデル（MJCF と追加した物体）のハッシュ（未実装。物体は `true_objects` にすべて残る） | — |
 
 #### `tool_call`
 
@@ -1646,36 +1651,38 @@ logs/
 |---|---|
 | `index`、`name`、`input` | 呼び出し順、ツール名、入力（現行どおり） |
 | `output` | **判断する側に返した JSON そのもの**（推定値・センサー値を含む）。Notion の「Agent へ渡した観測データ」に当たる |
-| `sim_time_start`、`sim_time_end`、`sim_elapsed_s`、`mission_time_s` | 物理時間 |
+| `sim_time_start`、`sim_time_end`、`sim_elapsed_s` | 物理時間（`mission_time_s` は出力の整理とあわせて #18 で） |
 | `wall_ms` | ツールの実行にかかった実時間 |
 | `true_state_end` | コマンド終了時の真値（分析用。判断する側には返していない） |
-| `internal` | 出力から外した制御の内部値：`control_steps`、`saturated_steps`、`max_tilt_deg`（§4.2） |
+| `internal` | 飛行系コマンドのとき、出力から外した値：制御の内部値 `control_steps`・`saturated_steps`・`max_tilt_deg`（§4.2）、回避の判定の回数 `avoidance`、真の一番近づいた距離 `clearance`。判断する側には返さない（2026-11-30 に出力から外した） |
 
 #### `state`（25 Hz）
 
 | 項目 | 内容 |
 |---|---|
 | `t` | 物理時間 |
-| `true` | 真の位置・速度・姿勢（度）・角速度 |
-| `est` | 推定位置・推定速度（Flight Controller が使った値） |
+| `pos`、`vel`、`rpy_deg`、`ang_vel` | 真の位置・速度・姿勢（度）・角速度 |
+| `est` | 推定位置・推定速度（保留中、#7） |
 | `setpoint`、`setpoint_yaw_deg` | 目標値 |
 | `thrust_cmd`、`torque_cmd`、`rotor_thrusts`、`saturated` | 制御の内部値（現行どおり） |
-| `min_obstacle_dist_m` | 真の、重心から最も近い障害物表面までの距離（地面を除く） |
-| `battery_pct` | バッテリー残量 |
+| `clearance_m`、`nearest_object` | 真の、重心から最も近い障害物表面までの距離（地面を除く）と、その物体 |
+| `battery_pct` | バッテリー残量（保留中、#12） |
 
 #### `event`
+
+実装：飛行中の出来事は記録係（`missions/monitor.py`）が制御の 1 ステップごとに、コマンドの結果に関わる出来事（`obstacle_stop`・`fault`・`closest_approach`）は `DroneCommands` の `listeners` からコマンドの終了時に受け取って書く（段階 9-2・10-2）。`is_variant_difference` を「止まった位置で一番近い物体が -b の違い」としたのは、M4 難しい版の袋小路の脇に -b の仮設フェンスがつながっていて、「3 m 以内」のような距離の決まりだと、-a でも起きる袋小路での停止まで -b のせいと数えてしまうため。M4 簡易版 -b（seed 1001）のように、-b の箱を避けた結果として別の所（塀の前）で止まった場合は数えない（`variant_distance_m` で分析できる）。
 
 `kind` で種類を分ける。どれも真値で判定し、物理時間 `t` と真の位置を付ける。
 
 | `kind` | 書くとき | 主な項目 | 使う指標 |
 |---|---|---|---|
-| `contact` | 地面以外との接触が始まったとき、0.5 m/s を超えて接地したとき | 相手の物体名、接触時の速さ | ② 衝突 |
-| `closest_approach` | 飛行系コマンドの終了時 | そのコマンド中の障害物までの真の最小距離、相手の物体名、時刻、位置（`FlightResult.clearance`）。試行の終了時に試行全体の最小も書く（`FlightSession.trial_clearance`） | 回避の確認（§3.7 の 5・7） |
-| `obstacle_stop` | 機体が避けても進めず止まったとき | 止まった理由、位置、**真の**周りの物体名と距離、`is_variant_difference`（-b の違いの近くで止まったか） | ⑤ 回復、⑥ -b の内訳 |
+| `contact` | （`fault` にまとめた。衝突は fault なので、その時点でミッションが終わる。相手の物体名は `fault` のメッセージに入る） | — | ② 衝突 |
+| `closest_approach` | 飛行系コマンドの終了時 | そのコマンド中の障害物までの真の最小距離、相手の物体名、その時刻と位置、コマンドの番号（`tool_call.internal.clearance` から。試行全体の最小は `run_end` の `metrics.min_clearance`） | 回避の確認（§3.7 の 5・7） |
+| `obstacle_stop` | `move_to` が `obstacle_stop` を返したとき | 止まった位置と目標、理由（`stuck.reason`）、**真の**周りの物体名と距離（近い順に 3 つ）、`is_variant_difference`（止まった位置で一番近い物体が -b の違い `variant_b_*` か）、`variant_distance_m`（-b の違いまでの距離） | ⑤ 回復、⑥ -b の内訳 |
 | `opening_crossing` | 開口部の面（屋内側の壁の面）を、開口部の長方形の中で横切ったとき（M3） | 開口部の名前、向き（進入 / 退出） | M3 の判定 |
 | `task_done` | 点検・確認の条件が、決めた時間（3 s・5 s）途切れずに続いたとき | 作業の名前（T1・T2・confirm target）、留まった時間 | M3・M4 の判定、作業の達成数。条件が続いた最長の時間は判定の結果（`longest_hold_s`）に残す |
 | `pipe_crossed` / `gate_passed` | 配管（x = −1）を東へ越えたとき / 塀の門（x = 8、y 2〜5）を東へ通ったとき（M4） | 時刻、位置 | M4 の判定（確認より前に通ったか） |
-| `fault` | fault が起きたとき | 種類、理由 | 終了理由 |
+| `fault` | `move_to`・`land` が fault（`collision`・`control_error`・`out_of_bounds`）を返したとき | 種類、メッセージ（衝突なら相手の物体名）、コマンドの番号 | ② 衝突、終了理由 |
 
 #### `agent`（Agent 方式のみ）
 
@@ -1716,14 +1723,18 @@ Agent は計画を明示的に宣言しないので、**行動から**判定す�
 
 - 2 は Agent でしか起こらない（ルール方式はセンサー値で計画を変えないため）。
 - この判定は評価のときにツール履歴と `environment` から計算するので、実行中の動作には影響しない。
+- 実装（段階 10-3、`missions/metrics.py` の `detect_replans`）：1（`obstacle_stop`・`timeout`）を判定し、試行の終わりに `replan` レコードとしてログに書く。
+  同じ目標をもう一度指示した場合（0.3 m 未満の変化）は再計画に数えない。`after_targets` は次のトリガーか試行の終わりまで。
+  `resolved` は、止まった目標に後で 0.3 m 以内で着いたか、**止まった後に作業が達成された（`task_done`）**か（M3-b で W をあきらめて N から入り、点検できた場合も解決とする）。
+  2（センサーで -b の違いを初めて見た）は、Agent の結果に地図が付いた形での判定方法を予備実行（#19）で決める。
 
 ### 6.5 現行実装から変える点（03 で実装）
 
 | 変更点 | 現行 |
 |---|---|
-| `batch_id` のディレクトリに分け、`schema_version: 2` を付ける | `logs/` 直下、バージョンなし |
+| `batch_id` のディレクトリに分け、`schema_version: 2` を付ける（**済み**、段階 10-1） | `logs/` 直下、バージョンなし |
 | `run_start` に条件・seed・ミッション仕様・真の環境・観測/安全の設定・ツール説明・モデルのハッシュを追加 | 一部のみ（seed は null） |
-| `tool_call` に `true_state_end`・`internal`・`mission_time_s` を追加 | 出力に内部値が混ざっている |
+| `tool_call` に `true_state_end`・`internal` を追加し、出力から内部値を外す（**済み**、段階 10-1。`mission_time_s` は #18） | 出力に内部値が混ざっている |
 | `state` に真値と推定値を分けて記録し、最小障害物距離・バッテリーを追加 | 真値のみ |
 | `event` と `replan` のレコードを新設 | なし |
 | `summary.csv` を作る集計スクリプトを用意する | `report.py` はコンソール表示のみ |
@@ -1765,15 +1776,17 @@ Agent は計画を明示的に宣言しないので、**行動から**判定す�
 
 | 方式 | 1 条件あたり | 理由 |
 |---|---|---|
-| Rule-R0 | 10 回（seed 1001〜1010） | Bedrock を使わないのでコストがかからない |
+| Rule-R0 | M3：**1 回**（seed 1001）、M4：10 回（seed 1001〜1010） | Bedrock を使わないのでコストがかからない。M3 は配置が seed で変わらず、R0 は決まった手順で、シミュレーションも毎回同じ結果になるので、1 回で足りる（2026-11-30）。推定誤差（#7）を入れたら、誤差の乱数が seed で変わるので M3 も seed ごとに実行する |
 | Agent | **5 回（seed 1001〜1005）**。余裕があれば 10 回（1006〜1010 を追加） | Bedrock の呼び出しを抑えるため。Notion の「最低 5 試行、余裕があれば 10 試行」に合わせる |
 
 - 条件は 6 つ（M3-a、M3-b、M4 簡易版-a、M4 簡易版-b、M4 難しい版-a、M4 難しい版-b）。
 - Agent と Rule を比べるときは、**同じ seed の範囲どうし**（Agent が 5 回なら、Rule も 1001〜1005 の結果）で比べる。Rule の 1006〜1010 は、Rule 自体のばらつきを見る参考値にする。
+  M3 の Rule-R0 は 1 回の結果を、Agent のどの seed の相手としても使う。
+- Agent は M3 でも seed の数だけ実行する（配置は変わらないが、LLM の応答が毎回揺れるので、seed は試行の番号として使う）。
 
 | | 1 条件 | 6 条件の合計 |
 |---|---|---|
-| Rule-R0 | 10 | 60 |
+| Rule-R0 | M3 は 1、M4 は 10 | 42 |
 | Agent | 5（最大 10） | **30（最大 60）** |
 
 ### 7.4 残っていた数値の決め方
@@ -1985,8 +1998,9 @@ src/drone_agent/
   logger.py       （変更）§6 のスキーマ
 scripts/
   measure_prereq.py   （新規）§3.7 のミッション前の実測（Bedrock を使わない）
-  run_experiment.py   （新規）--mission M3 --variant b --method agent --seeds 1001-1005 --model ...
-  summarize.py        （新規）summary.csv と集計表を作る
+  run_experiment.py   （新規）バッチの実行：--conditions all --method R0 --seeds 1001-1010（Agent は #18 で追加）
+  summarize.py        （新規）summary.csv と集計表（summary.md）を作る。未コミットの変更がある試行・実験装置の例外は除く
+  plot_trial.py       （新規）1 試行を上から見た図（真の配置、機体の地図、軌跡、目標、止まった所・作業・開口部の通過）
 tests/                （新規）Bedrock を使わない単体テスト
 ```
 

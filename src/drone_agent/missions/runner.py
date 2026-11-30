@@ -2,10 +2,12 @@
 
     1. build the scene for the condition and place the drone on its pad
     2. start the run log (run_start: condition, seed, mission specification,
-       and the true layout for M4)
+       the true scene -- every object placed, and the M4 layout -- and the
+       onboard settings: sensor, map, avoidance, obstacle list)
     3. attach the mission monitor (events also go to the log)
     4. run the decision maker (Rule-R0 here; the Agent later)
-    5. evaluate, detach the monitor, end the log (run_end: the evaluation)
+    5. evaluate, detach the monitor, write the replans found in the command
+       history (design.md §6.4), end the log (run_end: the evaluation)
 
 Every method goes through the same steps, the same DroneCommands and the
 same evaluation, so only the decision maker differs.
@@ -18,11 +20,13 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from drone_agent import avoidance, map_summary, mapping, sensors
 from drone_agent.commands import DroneCommands
 from drone_agent.environment import M3_HOME, M4_START, m3_objects, m4_layout, m4_objects
 from drone_agent.flight import FlightConfig, FlightSession
 from drone_agent.logger import DEFAULT_LOG_DIR, RunLogger
 from drone_agent.missions import m3_inspection, m4_search
+from drone_agent.missions.metrics import detect_replans
 from drone_agent.missions.spec import m3_spec, m4_spec
 
 # Tool-call budget per trial (an experiment safeguard, not told to the decision maker; design.md §2.2,
@@ -38,11 +42,13 @@ class Condition:
     mission: str  # "M3" | "M4"
     variant: str = "a"  # "a" as mapped, "b" differs from the map
     level: str = "easy"  # M4 only: "easy" | "hard"
-    seed: int = 1001  # M4 only: the woods' layout
+    seed: int = 1001  # M4: the woods' layout; M3: only pairs the trials (its scene does not change)
 
     @property
     def name(self) -> str:
-        return f"M3-{self.variant}" if self.mission == "M3" else f"M4-{self.level}-{self.variant}-s{self.seed}"
+        if self.mission == "M3":
+            return f"M3-{self.variant}-s{self.seed}"
+        return f"M4-{self.level}-{self.variant}-s{self.seed}"
 
 
 ALL_CONDITIONS = (
@@ -53,6 +59,29 @@ ALL_CONDITIONS = (
     Condition("M4", "a", "hard"),
     Condition("M4", "b", "hard"),
 )
+
+
+def onboard_config() -> dict:
+    """The onboard sensing / mapping / avoidance settings, for run_start (FlightConfig is logged separately)."""
+    return {
+        "sensor": {
+            "range_m": sensors.SENSING_RANGE_M,
+            "band_elevations_deg": [float(e) for e in sensors.BAND_ELEVATIONS],
+            "cone_elevations_deg": list(sensors.CONE_ELEVATIONS),
+        },
+        "map": {"voxel_m": mapping.VOXEL_M, "lo": list(mapping.MAP_LO), "hi": list(mapping.MAP_HI)},
+        "avoidance": {
+            "clearance_m": avoidance.AVOID_CLEARANCE_M,
+            "lookahead_m": avoidance.LOOKAHEAD_M,
+            "sample_step_m": avoidance.SAMPLE_STEP_M,
+            "min_z_m": avoidance.MIN_Z_M,
+            "bearing_step_deg": avoidance.BEARING_STEP_DEG,
+            "elevation_step_deg": avoidance.ELEVATION_STEP_DEG,
+            "detour_step_m": avoidance.DETOUR_STEP_M,
+            "previous_weight": avoidance.PREVIOUS_WEIGHT,
+        },
+        "obstacle_list": {"passable_gap_m": map_summary.PASSABLE_GAP_M, "small_footprint_m": map_summary.SMALL_FOOTPRINT_M},
+    }
 
 
 def scene(cond: Condition, cfg: FlightConfig):
@@ -81,26 +110,32 @@ def run_trial(
     max_calls: int | None = TOOL_CALL_LIMIT,
     viewer: bool = False,
     log_dir: Path | str = DEFAULT_LOG_DIR,
+    batch_id: str | None = None,
+    extra_meta: dict | None = None,
 ) -> tuple[dict, Path]:
     """Run one trial and return (evaluation, log path). Exceptions become a harness_error trial."""
     cfg = FlightConfig()
     objects, start_xy, spec, monitor, evaluate, layout = scene(cond, cfg)
     session = FlightSession(cfg, objects=objects, viewer=viewer)
     evaluation: dict | None = None
-    logger = RunLogger(f"{method}_{cond.name}", log_dir=log_dir)
+    logger = RunLogger(f"{method}_{cond.name}", log_dir=log_dir, batch_id=batch_id)
     try:
         session.reset(start_xy)
         commands = DroneCommands(session, logger, max_calls=max_calls, start_xy=start_xy)
         logger.start(
             session,
             spec,
-            seed=cond.seed if cond.mission == "M4" else None,
+            seed=cond.seed,
             method=method,
             condition=asdict(cond) | {"name": cond.name},
             true_layout=layout,
+            true_objects=objects,
+            onboard_config=onboard_config(),
             max_calls=max_calls,
+            **(extra_meta or {}),
         )
         monitor.attach(session, logger)
+        commands.listeners.append(monitor.command)
         try:
             extra = execute(spec, commands) or {}
             evaluation = evaluate(spec, commands, monitor)
@@ -113,9 +148,12 @@ def run_trial(
             evaluation["error"] = f"{type(e).__name__}: {e}"
         finally:
             monitor.detach()
-            clearance = session.trial_clearance
+            replans = detect_replans(commands.history, monitor.events)
+            for rp in replans:
+                logger.event("replan", **rp)
             if evaluation is not None:
-                evaluation["metrics"]["min_clearance"] = clearance.to_dict()
+                evaluation["metrics"]["min_clearance"] = session.trial_clearance.to_dict()
+                evaluation["metrics"]["replans"] = len(replans)
     finally:
         logger.end(session, evaluation or {"success": False, "reason": "harness_error"})
         session.close()

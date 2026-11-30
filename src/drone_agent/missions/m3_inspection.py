@@ -95,6 +95,7 @@ def evaluate(spec: dict, commands: DroneCommands, monitor: M3Monitor) -> dict:
             "openings_entered": [e["opening"] for e in crossings if e["direction"] == "enter"],
             "openings_exited": [e["opening"] for e in crossings if e["direction"] == "exit"],
             "landing_error_m": round(err, 3),
+            "variant_min_distance_m": None if monitor.variant_min_distance_m is None else round(monitor.variant_min_distance_m, 2),
             "longest_hold_s": {t["name"]: round(tm.longest_s, 2) for t, tm in zip(spec["inspections"], monitor.timers)},
         },
         "events": monitor.events,
