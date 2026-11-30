@@ -6,15 +6,16 @@ validation, outputs and logging.
 Every result of get_drone_state, move_to and land carries the drone's map as
 it is at that moment (``map``: the obstacles seen so far by its sensors, as
 boxes; design.md §4, issue #28), so the decision maker always plans with the
-latest map without an extra call, and the mission time used so far
-(``mission_time_s``: physics time of all commands, thinking time excluded).
+latest map without an extra call.
 
 The mission ENDS (design.md §3.2, §4.3; issue #18):
     * when a flight command returns a fault (collision, control_error,
       out_of_bounds) -- a real drone that crashed takes no more commands;
     * when the mission time limit is used up -- checked before each flight
       command; a command already flying is not cut short (the evaluation
-      then reports mission_timeout).
+      then reports mission_timeout). Like the tool-call budget, this limit
+      is an experiment safeguard that the decision maker is NOT told about
+      (2026-11-30): neither the limit nor the time used is in any output.
 After that every call returns status ``mission_ended`` without doing
 anything, and ``on_mission_end`` is called once (the Agent runner cancels
 the agent there). The tool-call budget is separate: an experiment
@@ -143,7 +144,6 @@ class DroneCommands:
         sim_t1 = end.time
         internal, self._internal = self._internal, None
         elapsed = round(max(sim_t1 - sim_t0, 0.0), 4)
-        output["mission_time_s"] = round(self.mission_time_s + elapsed, 2)
         record = {
             "index": n,
             "name": name,
