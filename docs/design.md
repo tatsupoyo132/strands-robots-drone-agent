@@ -549,13 +549,24 @@ R0 だけだと「回復処理なしと比べれば勝つのは当然」と言�
 ミッションは 1 つの構造化データ（**ミッション仕様**）として定義し、両方式に同じ内容を渡す。
 
 ```
-ミッション仕様（例。正確な形式は §3 で決める）
-  start:      {x, y, yaw}
-  target:     {x, y, z}
-  gates:      [{center, normal, width, height}, ...]
-  obstacles:  [{type: box, center, size}, ...]
-  limits:     {mission_time_s, move_timeout_s, land_timeout_s}
+ミッション仕様（missions/spec.py の m3_spec / m4_spec。JSON にできる dict）
+  共通: mission, frame（座標系の説明）, rules（ミッションの要件を英語の文で）,
+        limits {mission_time_s, flight_area {x, y, z}, land_timeout_s}
+  M3:   home {position, landing_radius_m}
+        building {description, interior {x, y, z}, wall_thickness_m,
+                  structures [{name, min, max}, ...]   ← 壁の各部分と屋根の箱（地図の一覧と同じ形）
+                  openings [{name, label, center, width_m, height_m, inward_normal}, ...]}
+        inspections [{name, label, target_center, target_size_m, inspect_from, yaw_deg, hold_s}, ...],
+        inspection_order, inspection_tolerance {position_m, yaw_deg, speed_mps}
+  M4:   start {position}, search_target {description, center, size_m, observe_from, hold_s, tolerance},
+        landing_zone {center, radius_m}（版で切り替え）, known_obstacles []（無し）, notes
 ```
+
+- 物理の環境（`environment.py`）と同じデータから作るので、伝える内容と実際の配置が食い違わない（M3 の壁・屋根の箱は MuJoCo の形と一致することを確かめた）。
+- M3 の建物は、意味（範囲・説明・開口部の一覧）と座標（壁・屋根の箱）の両方を載せる（2026-11-30 決定）。開口部が名前付きなので入口が分かり、「開口部の中心を含む箱が機体の地図にあるか」で -b（閉じた W）に気づける。壁の箱は経由点の線が壁を突き抜けないかを座標で確かめるのに使える。箱だけ（入口が読み取りにくい）・開口部だけ（壁の座標を Agent が考える）の案と比べて決めた。
+- M3 の仕様は -a と -b で同じ（閉じた W は載せない）。
+- 判定の許容値（点検 0.3 m・10°・0.2 m/s、確認 水平 0.3 m・高さ ±0.3 m）も載せる。点検の要件はオペレーターが知っている情報のため。
+- Agent には、日本語の短い指示文の後ろに仕様を 1 行の JSON で付けて渡す（`missions.spec.instruction`）。M3 で約 2,800 字、M4 で約 1,100 字。
 
 | タイミング | Agent 方式 | 固定ルール方式 |
 |---|---|---|
