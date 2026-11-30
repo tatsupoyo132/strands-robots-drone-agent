@@ -6,7 +6,8 @@
        onboard settings: sensor, map, avoidance, obstacle list)
     3. attach the mission monitor (events also go to the log)
     4. run the decision maker (Rule-R0 here; the Agent later)
-    5. evaluate, detach the monitor, end the log (run_end: the evaluation)
+    5. evaluate, detach the monitor, write the replans found in the command
+       history (design.md §6.4), end the log (run_end: the evaluation)
 
 Every method goes through the same steps, the same DroneCommands and the
 same evaluation, so only the decision maker differs.
@@ -25,6 +26,7 @@ from drone_agent.environment import M3_HOME, M4_START, m3_objects, m4_layout, m4
 from drone_agent.flight import FlightConfig, FlightSession
 from drone_agent.logger import DEFAULT_LOG_DIR, RunLogger
 from drone_agent.missions import m3_inspection, m4_search
+from drone_agent.missions.metrics import detect_replans
 from drone_agent.missions.spec import m3_spec, m4_spec
 
 # Tool-call budget per trial (an experiment safeguard, not told to the decision maker; design.md §2.2,
@@ -142,9 +144,12 @@ def run_trial(
             evaluation["error"] = f"{type(e).__name__}: {e}"
         finally:
             monitor.detach()
-            clearance = session.trial_clearance
+            replans = detect_replans(commands.history, monitor.events)
+            for rp in replans:
+                logger.event("replan", **rp)
             if evaluation is not None:
-                evaluation["metrics"]["min_clearance"] = clearance.to_dict()
+                evaluation["metrics"]["min_clearance"] = session.trial_clearance.to_dict()
+                evaluation["metrics"]["replans"] = len(replans)
     finally:
         logger.end(session, evaluation or {"success": False, "reason": "harness_error"})
         session.close()

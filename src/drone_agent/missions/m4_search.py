@@ -89,6 +89,7 @@ def evaluate(spec: dict, commands: DroneCommands, monitor: M4Monitor) -> dict:
             **ev.command_metrics(commands),
             "target_confirmed": done is not None,
             "landing_error_m": round(err, 3),
+            "variant_min_distance_m": None if monitor.variant_min_distance_m is None else round(monitor.variant_min_distance_m, 2),
             "longest_hold_s": round(monitor.timer.longest_s, 2),
         },
         "events": monitor.events,

@@ -42,6 +42,7 @@ from drone_agent.state import DroneState
 AIRBORNE_Z_M = 0.2  # above this the drone has left the ground (FlightConfig.target_z_min)
 VARIANT_PREFIX = "variant_b_"  # objects that make a -b condition differ from -a (environment.py)
 NEARBY_OBJECTS = 3  # true objects listed around an obstacle_stop
+VARIANT_CHECK_EVERY = 10  # control steps between checks of the distance to the -b difference (25 Hz)
 
 
 @dataclass
@@ -93,6 +94,11 @@ class MissionMonitor:
     start_pos: np.ndarray | None = None
     took_off: bool = False
     last: DroneState | None = None
+    # Closest the drone came to the -b difference during the trial (None in -a): for the
+    # "avoided in advance" part of the -b breakdown (design.md §5 ⑥).
+    variant_min_distance_m: float | None = None
+    _variant_idx: list = field(default_factory=list, repr=False)
+    _steps: int = 0
     _session: FlightSession | None = field(default=None, repr=False)
     _previous_on_step: object = field(default=None, repr=False)
     _logger: RunLogger | None = field(default=None, repr=False)
@@ -108,6 +114,8 @@ class MissionMonitor:
         self._logger = logger
         self._previous_on_step = session.on_step
         self.start_pos = session.state().pos.copy()
+        names = session.clearance_monitor.names
+        self._variant_idx = [i for i, n in enumerate(names) if n.startswith(VARIANT_PREFIX)]
 
         def on_step(s, sp, out) -> None:
             self.update(s)
@@ -124,6 +132,11 @@ class MissionMonitor:
     def update(self, s: DroneState) -> None:
         if s.pos[2] > AIRBORNE_Z_M:
             self.took_off = True
+        self._steps += 1
+        if self._variant_idx and self._steps % VARIANT_CHECK_EVERY == 1:
+            d = float(self._session.clearance_monitor.distances(s.pos)[self._variant_idx].min())
+            if self.variant_min_distance_m is None or d < self.variant_min_distance_m:
+                self.variant_min_distance_m = d
         self.step(s, self.last)
         self.last = s
 
