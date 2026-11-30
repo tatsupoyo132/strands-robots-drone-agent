@@ -54,9 +54,16 @@ python scripts/measure_prereq.py [--checks 2-1,2-2,2-3,3-1,3-2,4] [--viewer]
 # ミッションの環境をビューアで見る（何も飛ばさない）
 python scripts/show_environment.py --mission M3|M4 [--level easy|hard] [--variant a|b] [--seed 1001]
 
-# Strands Agent 経由のミッション（同じミッション・同じツールを Agent が判断して実行）
-python scripts/run_agent_mission.py --trials 3 [--model MODEL_ID] [--max-calls 20]
+# M3・M4 のミッションをまとめて実行（ログは logs/<batch_id>/。Rule-R0 は Bedrock なし）
+python scripts/run_experiment.py --conditions all --method R0 --seeds 1001-1010
+python scripts/run_experiment.py --mission M4 --level hard --variant b --method R0 --seeds 1001-1005
+
+# 集計表（logs/summary.csv・summary.md）と、1 試行を上から見た図
+python scripts/summarize.py [--seeds 1001-1005]
+python scripts/plot_trial.py logs/<batch_id>/<run_id>.jsonl
 ```
+
+Agent 方式の実行（`--method agent --model ...`、Bedrock を使う）は段階11 で `run_experiment.py` に加える。
 
 どのスクリプトもリポジトリのルートから実行する。試験系は全試行成功で終了コード 0。
 
@@ -67,7 +74,7 @@ python scripts/run_agent_mission.py --trials 3 [--model MODEL_ID] [--max-calls 2
 
 ```bash
 python scripts/test_controller.py --trials 1 --viewer
-python scripts/run_agent_mission.py --trials 1 --viewer   # Bedrock を呼ぶので注意
+python scripts/run_experiment.py --mission M3 --variant b --method R0 --viewer
 ```
 
 - ディスプレイが必要（WSL2 では WSLg）。表示がない環境では `open_viewer failed` で終了する。
@@ -90,22 +97,24 @@ python scripts/run_agent_mission.py --trials 1 --viewer   # Bedrock を呼ぶの
 ## Agent ツール
 
 Agent 方式と固定ルール方式は、同じ `drone_agent.commands.DroneCommands` を経由する
-（検証・出力形式・ログが同一）。Agent に渡すのは次の4ツールだけ。
+（検証・出力形式・ログが同一）。Agent に渡すのは次の3ツールだけ。
 
 | ツール | 内容 |
 |---|---|
 | `get_drone_state()` | 位置・速度・姿勢（度）・角速度・接地有無・fault |
 | `move_to(x, y, z, yaw_deg=None, hold_s=0)` | 目標へ移動して静定まで待つ（離陸もこれで行う）。移動しながら向きを変えられ（省略時は今の向き）、到達後に `hold_s` 秒留まる。時間制限は移動ごとに計算（2 × 見込み時間 ＋ 5 s） |
 | `land()` | 現在の x, y で垂直降下し、接地後にモーター停止 |
-| `reset_simulation()` | ミッション開始位置の地上へ戻し fault を解除 |
+
+- すべての結果に、機体のセンサーで見えた障害物の一覧（`map`）と、ミッションの経過時間（`mission_time_s`）が付く。
+- fault（`collision`・`control_error`・`out_of_bounds`）が起きるか、ミッションの制限時間を使い切ると、**ミッションは終了**し、以後のコマンドは `mission_ended` で断られる（`reset_simulation` は 2026-11-23 の決定で判断する側から外した）。
 
 - ツール説明中の範囲・許容誤差は `FlightConfig` から生成する（実際の検証値と常に一致）。
 - `SequentialToolExecutor` で 1 回に 1 ツールずつ実行。並行呼び出しは `FlightSession` 側でも拒否する。
-- 1 試行あたりのツール呼び出し上限（既定 20）に達すると `agent.cancel()` でループを止める。
+- 1 試行あたりのツール呼び出し上限（M3・M4 では 60 回）に達すると打ち切る（実験の安全装置。判断する側には伝えない）。
 
 ## ログ
 
-1 試行 = 1 ファイル `logs/<UTC時刻>_<rule|agent>_<id>.jsonl`。
+1 試行 = 1 ファイル `logs/<batch_id>/<run_id>.jsonl`（形式は design.md §6。MVP のスクリプトは `logs/` 直下）。
 
 | type | 内容 |
 |---|---|

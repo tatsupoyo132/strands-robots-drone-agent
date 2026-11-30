@@ -27,7 +27,7 @@ def make_tools(commands: DroneCommands) -> list:
 
         Returns position [x, y, z] in metres (world frame, z up, ground at z=0),
         velocity in m/s, roll/pitch/yaw in degrees, whether the drone is on the
-        ground, and any fault that requires reset_simulation before flying.
+        ground, and the fault that ended the mission, if any.
         Also returns "map": the obstacles the drone's sensors have seen so far, as boxes
         ("min" and "max" corners [x, y, z] in metres). Places not seen yet may hold obstacles.
         """
@@ -69,12 +69,4 @@ def make_tools(commands: DroneCommands) -> list:
         """
         return _result(commands.land())
 
-    def reset_simulation() -> dict:
-        return _result(commands.reset_simulation())
-
-    reset_simulation.__doc__ = f"""Reset the simulation: drone at rest on the ground at x={x}, y={y}, faults cleared.
-
-        Use only to recover after a collision, control_error or out_of_bounds result.
-        """
-
-    return [tool(f) for f in (get_drone_state, move_to, land, reset_simulation)]
+    return [tool(f) for f in (get_drone_state, move_to, land)]
