@@ -63,7 +63,12 @@ python scripts/summarize.py [--seeds 1001-1005]
 python scripts/plot_trial.py logs/<batch_id>/<run_id>.jsonl
 ```
 
-Agent 方式の実行（`--method agent --model ...`、Bedrock を使う）は段階11 で `run_experiment.py` に加える。
+Agent 方式（Bedrock を使う。`--yes` が無いと試行の数を表示するだけで実行しない）:
+
+```bash
+python scripts/run_experiment.py --mission M3 --variant b --method agent --seeds 1001 [--model MODEL_ID] --yes
+python scripts/show_agent_prompt.py --mission M3   # Agent が受け取るもの（プロンプト・ツールの説明・指示文）を表示（Bedrock なし）
+```
 
 どのスクリプトもリポジトリのルートから実行する。試験系は全試行成功で終了コード 0。
 

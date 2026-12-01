@@ -135,6 +135,7 @@ def run_trial(
             true_objects=objects,
             onboard_config=onboard_config(),
             max_calls=max_calls,
+            **(execute.run_start_meta(spec, cfg) if hasattr(execute, "run_start_meta") else {}),
             **(extra_meta or {}),
         )
         monitor.attach(session, logger)

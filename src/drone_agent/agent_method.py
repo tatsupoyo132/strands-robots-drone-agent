@@ -59,3 +59,107 @@ def system_prompt(cfg: FlightConfig | None = None) -> str:
 - mission_ended が返ったら、それ以上ツールを呼ばずに終えること。
 - ミッションが終わったら、行ったことと最終状態を簡潔に報告すること。
 """
+
+
+# --------------------------------------------------------------- running the Agent
+
+AGENT_TEMPERATURE = 0.0  # keep the answers steady (design.md §7.5); not fully deterministic even so
+
+
+class AgentMethod:
+    """Runs one mission with a fresh Strands Agent; an ``Executor`` for missions.runner.run_trial.
+
+    The agent gets the system prompt, the mission instruction (missions.spec.instruction)
+    and the three tools. It is cancelled when the mission ends (a fault or the
+    mission time limit, DroneCommands.on_mission_end) or the tool-call budget is used
+    up (on_budget_exhausted); which one is logged as ``cancelled_by``. After the
+    run, an ``agent`` record holds the agent's messages, token usage, cycle count
+    and per-cycle durations, the final text and the stop reason.
+
+    ``model`` overrides the Bedrock model (tests use a scripted model, no Bedrock).
+    """
+
+    def __init__(self, model_id: str = DEFAULT_MODEL, temperature: float = AGENT_TEMPERATURE, model=None):
+        self.model_id = model_id
+        self.temperature = temperature
+        self._model = model
+
+    def _make_model(self):
+        if self._model is not None:
+            return self._model
+        from strands.models import BedrockModel
+
+        return BedrockModel(model_id=self.model_id, temperature=self.temperature)
+
+    def run_start_meta(self, spec: dict, cfg) -> dict:
+        """What run_trial adds to run_start: the model, its settings and every text the Agent is given."""
+        from drone_agent.missions.spec import instruction
+
+        return {
+            "model": self.model_id if self._model is None else f"scripted:{type(self._model).__name__}",
+            "inference": {"temperature": self.temperature, "tool_executor": "sequential", "other": "Strands defaults"},
+            "prompts": {"system": system_prompt(cfg), "instruction": instruction(spec)},
+        }
+
+    def __call__(self, spec: dict, commands) -> dict:
+        import time
+
+        from strands import Agent
+        from strands.tools.executors import SequentialToolExecutor
+
+        from drone_agent.missions.spec import instruction
+        from drone_agent.tools import make_tools
+
+        tools = make_tools(commands)
+        agent = Agent(
+            model=self._make_model(),
+            tools=tools,
+            system_prompt=system_prompt(commands.session.cfg),
+            tool_executor=SequentialToolExecutor(),
+            callback_handler=None,
+        )
+        cancelled_by: list[str] = []
+
+        def cancel(why: str) -> None:
+            if not cancelled_by:
+                cancelled_by.append(why)
+                agent.cancel(message=f"stopped: {why}", after_current_tools=True)
+
+        commands.on_mission_end = lambda reason: cancel(f"mission ended ({reason})")
+        commands.on_budget_exhausted = lambda: cancel("tool call budget exhausted")
+        logger = commands.logger
+        if logger is not None:
+            logger.event("agent_tools", tools=[{"name": t.tool_name, "spec": t.tool_spec} for t in tools])
+
+        wall0 = time.perf_counter()
+        result, error = None, None
+        try:
+            result = agent(instruction(spec))
+        except Exception as e:  # logged, then re-raised for run_trial (harness_error)
+            error = e
+        wall = round(time.perf_counter() - wall0, 2)
+        m = result.metrics if result is not None else agent.event_loop_metrics
+        usage = dict(m.accumulated_usage)
+        record = {
+            "final_text": None if result is None else str(result),
+            "stop_reason": None if result is None else result.stop_reason,
+            "cancelled_by": cancelled_by[0] if cancelled_by else None,
+            "usage": usage,
+            "cycles": m.cycle_count,
+            "cycle_durations_s": [round(d, 3) for d in m.cycle_durations],
+            "wall_s": wall,
+            "error": None if error is None else f"{type(error).__name__}: {error}",
+            "messages": agent.messages,
+        }
+        if logger is not None:
+            logger.event("agent", **record)
+        if error is not None:
+            raise error
+        return {
+            "agent_wall_s": wall,
+            "agent_stop_reason": record["stop_reason"],
+            "agent_cancelled_by": record["cancelled_by"],
+            "input_tokens": usage.get("inputTokens"),
+            "output_tokens": usage.get("outputTokens"),
+            "agent_cycles": m.cycle_count,
+        }

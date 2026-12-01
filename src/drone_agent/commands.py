@@ -66,6 +66,7 @@ class DroneCommands:
         self.on_budget_exhausted: Callable[[], None] | None = None
         self.on_mission_end: Callable[[str], None] | None = None
         self.ended: str | None = None  # why the mission ended, None while it goes on
+        self.budget_exhausted = False  # the tool-call budget has been reached (experiment safeguard)
         self.history: list[dict[str, Any]] = []
         self._internal: dict | None = None  # log-only details of the running command
         # Called with each finished call's record (after it is logged), e.g. the mission monitor.
@@ -165,6 +166,9 @@ class DroneCommands:
             end_reason = f"{output['status']}: {output.get('message', '')}"
         if end_reason is not None:
             self._end_mission(end_reason)
-        if self.max_calls is not None and n == self.max_calls and self.on_budget_exhausted:
-            self.on_budget_exhausted()
+        if self.max_calls is not None and n >= self.max_calls:
+            if not self.budget_exhausted:
+                self.budget_exhausted = True
+                if self.on_budget_exhausted:
+                    self.on_budget_exhausted()
         return output
