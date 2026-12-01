@@ -41,8 +41,9 @@ def outcome(commands: DroneCommands, checks: dict[str, bool], mission_time_s: fl
     """The mission end reason (design.md §3.2) and the failed checks.
 
     Order: a fault ends the mission; then the tool-call budget (an
-    experiment safeguard, counted apart); then the mission time limit;
-    otherwise success or incomplete.
+    experiment safeguard, counted apart) -- only when the mission was not
+    completed: a success that happens to use the last call stays a success;
+    then the mission time limit; otherwise success or incomplete.
     """
     statuses = [r["output"].get("status") for r in commands.history]
     failed = [name for name, ok in checks.items() if not ok]
@@ -51,7 +52,10 @@ def outcome(commands: DroneCommands, checks: dict[str, bool], mission_time_s: fl
     fault = next((st for st in statuses if st in FAULTS), None)
     if fault:
         return fault, failed
-    if any("budget" in str(r["output"].get("message", "")) and r["output"].get("status") == "rejected" for r in commands.history):
+    budget_hit = getattr(commands, "budget_exhausted", False) or any(
+        "budget" in str(r["output"].get("message", "")) and r["output"].get("status") == "rejected" for r in commands.history
+    )
+    if budget_hit and failed:
         return "budget_exhausted", failed
     if sim_time_s(commands) > mission_time_s:
         return "mission_timeout", failed

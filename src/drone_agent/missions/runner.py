@@ -121,7 +121,10 @@ def run_trial(
     logger = RunLogger(f"{method}_{cond.name}", log_dir=log_dir, batch_id=batch_id)
     try:
         session.reset(start_xy)
-        commands = DroneCommands(session, logger, max_calls=max_calls, start_xy=start_xy)
+        commands = DroneCommands(
+            session, logger, max_calls=max_calls, start_xy=start_xy,
+            mission_time_limit_s=spec["limits"]["mission_time_s"],
+        )
         logger.start(
             session,
             spec,
@@ -132,6 +135,7 @@ def run_trial(
             true_objects=objects,
             onboard_config=onboard_config(),
             max_calls=max_calls,
+            **(execute.run_start_meta(spec, cfg) if hasattr(execute, "run_start_meta") else {}),
             **(extra_meta or {}),
         )
         monitor.attach(session, logger)

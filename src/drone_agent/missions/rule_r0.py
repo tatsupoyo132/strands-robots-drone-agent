@@ -3,7 +3,8 @@
 R0 uses only what is told (the mission specification); it never looks at
 the drone's map. Nearby obstacles are left to the drone's avoidance. R0
 stops at the first command that does not succeed (obstacle_stop, timeout,
-fault, ...), and before a command once the mission time limit is used up.
+fault, mission_ended -- the command layer ends the mission on a fault or
+when the mission time limit is used up, for every method alike).
 
     M3: take off at home -> outside W -> through W -> inspect T1 -> inspect T2
         -> inside E -> through E -> round the south side of the building ->
@@ -17,7 +18,6 @@ from __future__ import annotations
 import numpy as np
 
 from drone_agent.commands import DroneCommands
-from drone_agent.missions import evaluation as ev
 
 OPENING_OFFSET_M = 2.0  # waypoints this far outside / inside an opening, on its normal
 AROUND_MARGIN_M = 2.5  # distance kept from the building's outer walls when going round it
@@ -74,13 +74,9 @@ def waypoints(spec: dict) -> list[Waypoint]:
 
 def run(spec: dict, commands: DroneCommands) -> dict:
     """Fly the R0 procedure; stop at the first command that does not succeed or at the time limit."""
-    limit = spec["limits"]["mission_time_s"]
     commands.get_drone_state()
     stopped_by = None
     for wp in [*waypoints(spec), "land"]:
-        if ev.sim_time_s(commands) >= limit:
-            stopped_by = "mission time limit"
-            break
         out = commands.land() if wp == "land" else commands.move_to(*(float(v) if v is not None else None for v in wp))
         if out.get("status") != "success":
             stopped_by = f"{out.get('status')} at {wp}"

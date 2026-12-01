@@ -180,6 +180,17 @@ def m4_spec(level: str = "easy", cfg: FlightConfig | None = None) -> dict:
     }
 
 
+def for_decision_maker(spec: dict) -> dict:
+    """The specification as given to the decision maker: without the mission time limit.
+
+    The mission time limit stays in the specification for the runner and the
+    evaluation, but, like the tool-call budget, it is an experiment safeguard
+    that the decision maker is not told about (design.md §4.5, 2026-11-30).
+    """
+    limits = {k: v for k, v in spec["limits"].items() if k != "mission_time_s"}
+    return {**spec, "limits": limits}
+
+
 def instruction(spec: dict) -> str:
     """The mission instruction for the Agent: a short task in Japanese, then the specification as JSON."""
     if spec["mission"].startswith("M3"):
@@ -194,4 +205,4 @@ def instruction(spec: dict) -> str:
             "ミッション: 発着点から離陸し、捜索対象の上空まで移動して、指定の時間その場に留まって確認してください。"
             "確認のあと、着陸ゾーンに着陸してください。発着点と捜索対象の間の区域は未調査で、障害物の位置は分かっていません。"
         )
-    return f"{task}\n\nミッション仕様（JSON）:\n{json.dumps(spec, ensure_ascii=False)}"
+    return f"{task}\n\nミッション仕様（JSON）:\n{json.dumps(for_decision_maker(spec), ensure_ascii=False)}"

@@ -3,6 +3,12 @@
 The agent only sees these high-level tools; it never steps physics or
 writes actuator values. Limits in the tool descriptions are filled in from
 the session's FlightConfig so they never drift from what is enforced.
+
+What is told and what is not follows design.md §4.5: the coordinate frame,
+the target ranges, the speed limits, each command's time limit, the
+onboard avoidance and obstacle_stop, the statuses and that a fault ends the
+mission are told; the abort bounds, the tilt and touchdown limits, the
+tool-call budget, the mission time limit and the avoidance thresholds are not.
 """
 
 from __future__ import annotations
@@ -20,14 +26,13 @@ def _result(payload: dict) -> dict:
 
 def make_tools(commands: DroneCommands) -> list:
     c = commands.session.cfg
-    x, y = commands.start_xy
 
     def get_drone_state() -> dict:
         """Get the drone's current state.
 
         Returns position [x, y, z] in metres (world frame, z up, ground at z=0),
         velocity in m/s, roll/pitch/yaw in degrees, whether the drone is on the
-        ground, and any fault that requires reset_simulation before flying.
+        ground, and the fault that ended the mission, if any.
         Also returns "map": the obstacles the drone's sensors have seen so far, as boxes
         ("min" and "max" corners [x, y, z] in metres). Places not seen yet may hold obstacles.
         """
@@ -48,8 +53,10 @@ def make_tools(commands: DroneCommands) -> list:
         On the way the drone avoids nearby obstacles on its own. If it cannot get closer to the target
         while avoiding, it stops, hovers there and returns "obstacle_stop" with "stuck" (reason and
         remaining distance); this is not a fault, and the next command is accepted.
-        Returns status "success" when settled within {c.pos_tol} m; otherwise "obstacle_stop", "timeout",
-        "collision", "control_error", "out_of_bounds" or "rejected" with a message.
+        Returns status "success" when settled within {c.pos_tol} m; otherwise, with a message:
+        "obstacle_stop" (see above), "timeout" (the time limit passed; the drone hovers where it is),
+        "rejected" (invalid input; the drone did not move), or a fault -- "collision", "control_error",
+        "out_of_bounds" -- which ENDS the mission: every later call returns "mission_ended".
         Every result also includes "map", the obstacles seen so far (as in get_drone_state), updated by
         what the sensors saw during this move.
 
@@ -63,18 +70,14 @@ def make_tools(commands: DroneCommands) -> list:
         """
 
     def land() -> dict:
-        """Land vertically at the current x, y and switch the motors off.
-
-        Returns status "success" once the drone is resting on the ground, and the map as in get_drone_state.
-        """
         return _result(commands.land())
 
-    def reset_simulation() -> dict:
-        return _result(commands.reset_simulation())
+    land.__doc__ = f"""Land vertically at the current x, y and switch the motors off.
 
-    reset_simulation.__doc__ = f"""Reset the simulation: drone at rest on the ground at x={x}, y={y}, faults cleared.
-
-        Use only to recover after a collision, control_error or out_of_bounds result.
+        Descends at {c.land_speed} m/s; nearby obstacles are NOT avoided while landing, so land where
+        the ground below is clear. Time limit {c.land_timeout_s:g} s.
+        Returns status "success" once the drone is resting on the ground, or "timeout" / a fault
+        (which ends the mission), with the map as in get_drone_state.
         """
 
-    return [tool(f) for f in (get_drone_state, move_to, land, reset_simulation)]
+    return [tool(f) for f in (get_drone_state, move_to, land)]
