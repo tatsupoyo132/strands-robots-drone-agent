@@ -1816,8 +1816,8 @@ Agent は計画を明示的に宣言しないので、**行動から**判定す�
 
 | 項目 | 値 | 備考 |
 |---|---|---|
-| モデル | **固定しない**。必要に応じて変える（初期値は MVP と同じ `global.amazon.nova-2-lite-v1:0`） | モデルごとに別の条件として扱い、`batch_id` を分けて集計する（§7.6）。モデル ID は `run_start` に記録する |
-| temperature | 0 | 揺れを小さくするため。0 でも出力が完全に同じになるとは限らない |
+| モデル | **固定しない**。`run_experiment.py --model` で選ぶ：短い名前 `nova-lite`（初期値、`global.amazon.nova-2-lite-v1:0`）・`claude-opus`（`global.anthropic.claude-opus-5-5`）・`claude-sonnet`（`global.anthropic.claude-sonnet-5-5`）・`claude-haiku`（`global.anthropic.claude-haiku-5-5`）、または Bedrock のモデル ID をそのまま（`agent_method.MODELS`） | モデルごとに別の条件として扱い、`batch_id` を分けて集計する（§7.6）。モデル ID は `run_start` と `batch.json` に記録する |
+| temperature | 0（受け付けるモデルのみ）。Claude の新しいモデル（Opus 4.7 以降・Sonnet 5 以降・Haiku 5 以降・Fable）は送らず、モデルの既定値で動かす（`agent_method.sends_temperature`） | 揺れを小さくするため。0 でも出力が完全に同じになるとは限らない。新しい Claude は temperature などを指定するとエラーで拒否するため送れない。その場合は試行ごとの揺れが大きくなりうるので、条件ごとの複数試行（§7.3）で見る。送ったかどうかは `run_start.inference` に記録する |
 | その他の推論パラメータ | Strands の既定値。値を `run_start` に記録する | — |
 | 1 試行あたりのトークン | MVP（ツール 4 回）で入力 約 1 万トークン。M3・M4 はツール 20〜40 回程度になる見込みで、会話が長くなるほど 1 回の入力が増えるため、**1 試行で数十万トークン**になりうる | §7.7 の予備実行で実測し、本番の前に料金を見積もる |
 
@@ -2091,4 +2091,5 @@ tests/                （新規）Bedrock を使わない単体テスト
 | 2026-11-30 | **Rule-R1 を外し、比べる方式を Agent と Rule-R0 の 2 つにした**。R0 を「今の実機の振る舞い」（止まって人を待つ）と位置づけた（§2.2、§3.6、§5、§7） | 実機の自律飛行は、経路が塞がれると止まる（PX4 の Hold、Skydio の一時停止）か戻るだけで、回り込む判断は人がする。決まった回り込みの手順は実際の機能に裏付けが無く、私たちが決めた手順と比べても恣意的に見えるため。ほかの回復の案はほぼ R0 と同じ結果になる見込みだった |
 | 2026-11-30 | **ミッションの制限時間を判断する側に伝えない**ことにした（§2.2、§4.3、§4.5）。経過時間 `mission_time_s` も結果に入れず、仕様の JSON からも制限時間を外して渡す。制限時間はツール呼び出しの上限と同じく実験の安全装置として残し、使い切ればミッションを終了する（判定は `mission_timeout`） | Agent に時間の管理を考えさせず、計画と回復だけを見るため。値は Rule-R0 の 3 倍で、通常のミッションでは届かない |
 | 2026-11-30 | Agent 方式を実行の仕組みにつないだ（段階 11-3）：`run_experiment.py --method agent --model ... --yes`。temperature 0、ミッションの終了と呼び出しの上限で `agent.cancel()`。`run_start` にモデル・推論の設定・プロンプト、`agent_tools` にツールの説明、`agent` に応答・トークン・サイクル・打ち切りの理由。呼び出しの上限にちょうど達して止めた試行も `budget_exhausted` にする（失敗した場合のみ） | Bedrock を誤って呼ばないよう、Agent の実行は `--yes` が必要。動作は、決まった返事をする偽のモデルで確かめた（Bedrock なし） |
+| 2026-12-01 | Agent のモデルを短い名前で選べるようにした（§7.5）：`--model nova-lite / claude-opus / claude-sonnet / claude-haiku`、または Bedrock のモデル ID。temperature 0 は受け付けるモデルにだけ送る | 予備実行（#19）を性能の高い Claude でも行うため。新しい Claude は temperature を指定するとエラーになるため |
 | 2026-11-23 | `reset_simulation` を判断する側のツールから外し、fault でミッション終了とする。Rule-R1 の「fault なら reset してやり直す」も削除。§4 の reset ペナルティ（30 s）案も削除 | 実機に対応する操作が無いため（衝突した機体を瞬時に戻せない）。やり直せると衝突を避ける計画が評価されにくいため。Notion の「4 ツール（reset_simulation を含む）」からの変更 |
