@@ -19,7 +19,34 @@ from __future__ import annotations
 
 from drone_agent.flight import FlightConfig
 
-DEFAULT_MODEL = "global.amazon.nova-2-lite-v1:0"  # the model is not fixed (design.md §7.5)
+# --------------------------------------------------------------- models
+# The model is not fixed (design.md §7.5): pick one by a short name, or give a
+# Bedrock model / inference profile id directly. A different model is a
+# different condition. Only Amazon Bedrock is used (the AWS credentials of the
+# machine); "global." profiles route to any region, "jp." ones stay in Japan.
+MODELS = {
+    "nova-lite": "global.amazon.nova-2-lite-v1:0",
+    "claude-opus": "global.anthropic.claude-opus-5-5",
+    "claude-sonnet": "global.anthropic.claude-sonnet-5-5",
+    "claude-haiku": "global.anthropic.claude-haiku-5-5",
+}
+DEFAULT_MODEL = "nova-lite"
+
+
+def resolve_model(name: str) -> str:
+    """A short name from MODELS -> its Bedrock id; anything else is taken as an id as it is."""
+    return MODELS.get(name, name)
+
+
+# Claude models that reject any sampling setting (temperature, top_p) with an error.
+NO_SAMPLING_MODELS = ("claude-opus-4-7", "claude-opus-4-8", "claude-opus-5", "claude-sonnet-5",
+                      "claude-haiku-5", "claude-fable", "claude-mythos")
+
+
+def sends_temperature(model_id: str) -> bool:
+    """Whether to send ``temperature`` to this model: not to those in NO_SAMPLING_MODELS
+    (they run with their own defaults); every other model (Nova, older Claude) gets it."""
+    return not any(m in model_id for m in NO_SAMPLING_MODELS)
 
 
 def system_prompt(cfg: FlightConfig | None = None) -> str:
@@ -64,6 +91,7 @@ def system_prompt(cfg: FlightConfig | None = None) -> str:
 # --------------------------------------------------------------- running the Agent
 
 AGENT_TEMPERATURE = 0.0  # keep the answers steady (design.md §7.5); not fully deterministic even so
+# Sent only where the model accepts it (sends_temperature); otherwise the model's default.
 
 
 class AgentMethod:
@@ -79,9 +107,11 @@ class AgentMethod:
     ``model`` overrides the Bedrock model (tests use a scripted model, no Bedrock).
     """
 
-    def __init__(self, model_id: str = DEFAULT_MODEL, temperature: float = AGENT_TEMPERATURE, model=None):
-        self.model_id = model_id
-        self.temperature = temperature
+    def __init__(self, model_id: str = DEFAULT_MODEL, temperature: float | None = AGENT_TEMPERATURE, model=None):
+        """``model_id``: a short name from MODELS or a Bedrock id. ``temperature`` is
+        dropped (None) for a model that rejects it (sends_temperature)."""
+        self.model_id = resolve_model(model_id)
+        self.temperature = temperature if sends_temperature(self.model_id) else None
         self._model = model
 
     def _make_model(self):
@@ -89,7 +119,8 @@ class AgentMethod:
             return self._model
         from strands.models import BedrockModel
 
-        return BedrockModel(model_id=self.model_id, temperature=self.temperature)
+        settings = {} if self.temperature is None else {"temperature": self.temperature}
+        return BedrockModel(model_id=self.model_id, **settings)
 
     def run_start_meta(self, spec: dict, cfg) -> dict:
         """What run_trial adds to run_start: the model, its settings and every text the Agent is given."""
@@ -97,7 +128,11 @@ class AgentMethod:
 
         return {
             "model": self.model_id if self._model is None else f"scripted:{type(self._model).__name__}",
-            "inference": {"temperature": self.temperature, "tool_executor": "sequential", "other": "Strands defaults"},
+            "inference": {
+                "temperature": self.temperature if self.temperature is not None else "model default (not accepted)",
+                "tool_executor": "sequential",
+                "other": "Strands and model defaults",
+            },
             "prompts": {"system": system_prompt(cfg), "instruction": instruction(spec)},
         }
 

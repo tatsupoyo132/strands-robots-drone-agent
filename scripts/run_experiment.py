@@ -8,12 +8,17 @@ Usage:
     python scripts/run_experiment.py --mission M3 --variant b --method R0 --seeds 1001-1005
     python scripts/run_experiment.py --mission M4 --level hard --variant b --method R0 --seeds 1001,1003
 
-Methods: R0 (Rule-R0, no Bedrock) and agent (a Strands Agent on Bedrock; give
---model to change the model, default Nova 2 Lite, temperature 0). The agent
+Methods: R0 (Rule-R0, no Bedrock) and agent (a Strands Agent on Bedrock). For
+the agent, --model picks the model: a short name (nova-lite = default,
+claude-opus, claude-sonnet, claude-haiku; see agent_method.MODELS) or any
+Bedrock model / inference profile id. Temperature 0 is sent to the models
+that accept it; the newer Claude models reject it and run with their own
+defaults (agent_method.sends_temperature). The agent
 method calls Bedrock for every trial, so it runs only with --yes, after the
 number of trials is shown (design.md §7.7: try it with few trials first).
 
     python scripts/run_experiment.py --mission M3 --variant b --method agent --seeds 1001 --yes
+    python scripts/run_experiment.py --mission M3 --method agent --model claude-opus --seeds 1001 --yes
 
 Rule-R0 on M3 runs once (the first seed only): M3's scene does not change
 with the seed and R0 is a fixed procedure in a deterministic simulation, so
@@ -36,7 +41,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from drone_agent.agent_method import DEFAULT_MODEL, AgentMethod
+from drone_agent.agent_method import DEFAULT_MODEL, MODELS, AgentMethod
 from drone_agent.logger import DEFAULT_LOG_DIR
 from drone_agent.missions import rule_r0
 from drone_agent.missions.runner import ALL_CONDITIONS, TOOL_CALL_LIMIT, Condition, run_trial
@@ -85,7 +90,9 @@ def conditions(args) -> list[Condition]:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--method", default="R0", choices=METHODS)
-    ap.add_argument("--model", default=DEFAULT_MODEL, help="Bedrock model id for --method agent")
+    ap.add_argument("--model", default=DEFAULT_MODEL,
+                    help="model for --method agent: " + ", ".join(f"{k} ({v})" for k, v in MODELS.items())
+                    + "; or any Bedrock model id")
     ap.add_argument("--yes", action="store_true", help="confirm Bedrock calls for --method agent")
     ap.add_argument("--conditions", choices=("all",), help="the six conditions of design.md §7.3")
     ap.add_argument("--mission", choices=("M3", "M4"))
@@ -96,12 +103,16 @@ def main() -> int:
     args = ap.parse_args()
 
     conds = conditions(args)
+    model_id = None
     if args.method == "agent":
-        print(f"agent method: {len(conds)} trials on Bedrock with {args.model} (each trial is a full agent conversation)")
+        execute = AgentMethod(model_id=args.model)
+        model_id = execute.model_id
+        temp = "model default" if execute.temperature is None else execute.temperature
+        print(f"agent method: {len(conds)} trials on Bedrock with {model_id} (temperature {temp}; "
+              f"each trial is a full agent conversation)")
         if not args.yes:
             print("not started: add --yes to run (Bedrock calls cost money)")
             return 1
-        execute = AgentMethod(model_id=args.model)
     else:
         execute = rule_r0.run
     dirty = git_dirty()
@@ -133,7 +144,7 @@ def main() -> int:
     manifest = {
         "batch_id": batch_id,
         "method": args.method,
-        "model": args.model if args.method == "agent" else None,
+        "model": model_id,
         "argv": sys.argv[1:],
         "git_dirty": dirty,
         "started": batch_id.split("_")[0],
