@@ -34,7 +34,7 @@ pip install -e .
 
 Agent 方式の実行には Amazon Bedrock を利用できる AWS 認証情報が必要
 （`~/.aws` の設定、または `AWS_PROFILE` / `AWS_REGION` 環境変数）。
-既定モデルは `global.amazon.nova-2-lite-v1:0`。
+既定モデルは `nova-lite`（`global.amazon.nova-2-lite-v1:0`）。モデルの選び方は下の「Agent 方式」を参照。
 
 ## 使い方
 
@@ -66,9 +66,35 @@ python scripts/plot_trial.py logs/<batch_id>/<run_id>.jsonl
 Agent 方式（Bedrock を使う。`--yes` が無いと試行の数を表示するだけで実行しない）:
 
 ```bash
-python scripts/run_experiment.py --mission M3 --variant b --method agent --seeds 1001 [--model MODEL_ID] --yes
+python scripts/run_experiment.py --mission M3 --variant b --method agent --seeds 1001 [--model MODEL] --yes
 python scripts/show_agent_prompt.py --mission M3   # Agent が受け取るもの（プロンプト・ツールの説明・指示文）を表示（Bedrock なし）
 ```
+
+`--model` には短い名前か、Bedrock のモデル ID（推論プロファイル ID）をそのまま渡す（`drone_agent.agent_method.MODELS`）。
+
+| 名前 | Bedrock ID |
+|---|---|
+| `nova-lite`（既定） | `global.amazon.nova-2-lite-v1:0` |
+| `claude-opus` / `claude-sonnet` / `claude-haiku` | `global.anthropic.claude-{opus,sonnet,haiku}-5-5` |
+| ID を直接指定（例） | `global.anthropic.claude-sonnet-4-6` |
+
+- temperature は 0 を送る。ただし temperature を受け付けないモデル（Claude 5 系など）には送らず、モデルの既定値で動かす（ログの `run_start` に記録）。
+- 実行前に、使うモデル ID と temperature を表示する。
+
+ミッション（M3・M4）の内容、条件、成功判定、設定値は [docs/design.md](docs/design.md) の §3（ミッション定義）・§7（比較実験計画）を参照。
+
+### 飛行を録画する
+
+`--record chase` または `--record chase+overview` を付けると、各試行の飛行を mp4 で保存する（ログと同じ場所に `<run_id>.mp4`）。
+
+```bash
+python scripts/run_experiment.py --mission M3 --variant b --method R0 --record chase+overview
+```
+
+- `chase`: 機体の後ろから、進む方向を向いたカメラ。
+- `chase+overview`: それに加えて、右下に飛行範囲全体を真上から見た小さな図（機体は赤、通った跡は黄）。
+- 画面には条件・方式・モデル、シミュレーション時刻、実行中のコマンド、直前のコマンドの結果を重ねて表示する。
+- 動画はシミュレーション時間で撮る。Agent が考えている間は映らず、コマンドからコマンドへ切り替わる。
 
 どのスクリプトもリポジトリのルートから実行する。試験系は全試行成功で終了コード 0。
 
@@ -119,16 +145,9 @@ Agent 方式と固定ルール方式は、同じ `drone_agent.commands.DroneComm
 
 ## ログ
 
-1 試行 = 1 ファイル `logs/<batch_id>/<run_id>.jsonl`（形式は design.md §6。MVP のスクリプトは `logs/` 直下）。
-
-| type | 内容 |
-|---|---|
-| `run_start` | モード、ミッション、初期状態、FlightConfig/制御ゲイン、制御周期、git commit（dirty 含む）、各パッケージのバージョン、seed（現状は決定的なため null）、Agent 方式ではモデル ID・システムプロンプト・指示文 |
-| `tool_call` | 呼び出し順、ツール名、入力、出力（Agent に返した観測そのもの）、シミュレーション時刻、実時間 |
-| `state` | 25 Hz で間引いた位置・速度・姿勢・角速度・目標・推力/トルク指令・各ローター推力・飽和フラグ |
-| `agent` | 最終応答、stop_reason、トークン使用量、全メッセージ（Agent 方式のみ） |
-| `error` | 試行中の例外とトレースバック（試行は失敗扱いで次へ進む） |
-| `run_end` | 成否、終了理由（`mission complete` / 異常種別 / 未達項目）、判定項目、指標 |
+1 試行 = 1 ファイル `logs/<batch_id>/<run_id>.jsonl`（MVP のスクリプトは `logs/` 直下）。
+バッチの設定は `logs/<batch_id>/batch.json`、録画した場合は動画が `<run_id>.mp4`。
+レコードの種類と項目は [docs/design.md](docs/design.md) §6（ログスキーマ）を参照。
 
 ## Flight Controller
 
@@ -174,19 +193,43 @@ Agent ─ move_to ─▶ FlightSession.fly_to
 
 ```
 src/drone_agent/
-  sim.py         Strands Robots でのロード、gear 補正、推力→レンチ行列
-  mixer.py       [T, τ] → ローター推力（飽和優先度付き）
-  state.py       DroneState（型付き状態）
-  controller.py  カスケード制御器（位置P → 速度PI → SO(3)姿勢PD）
-  policy.py      FlightControllerPolicy（制御器を Strands Robots Policy として包む）
-  flight.py      FlightSession（run_policy で fly_to / land、異常検知、排他制御）
-  commands.py    DroneCommands（両方式共通の高レベルコマンド＋記録）
-  tools.py       Strands Agent 用ツール
-  mission.py     GoalMission（指示文・固定ルール手順・成否判定）
-  harness.py     1 試行の実行・評価・ログ
-  logger.py      JSONL ロガー
-  report.py      コンソール表示
-scripts/         モデル検査・符号確認・FC単体試験・Agentミッション
+  sim.py           Strands Robots でのロード、gear 補正、推力→レンチ行列
+  mixer.py         [T, τ] → ローター推力（飽和優先度付き）
+  state.py         DroneState（型付き状態）
+  controller.py    カスケード制御器（位置P → 速度PI → SO(3)姿勢PD）
+  policy.py        FlightControllerPolicy（制御器を Strands Robots Policy として包む）
+  flight.py        FlightSession（run_policy で fly_to / land、異常検知、排他制御）
+  sensors.py       機体のセンサー（障害物までの距離をレイで測る）
+  mapping.py       センサーの結果から作る占有地図
+  map_summary.py   占有地図 → 判断する側に渡す障害物の箱
+  avoidance.py     移動中の障害物回避（進めないときは obstacle_stop）
+  safety.py        障害物までの真の距離（回避が働いたかの確認用）
+  geometry.py      複数のモジュールで使う幾何の関数
+  environment.py   M3・M4 の構造物・障害物（シーンと仕様の共通データ）
+  commands.py      DroneCommands（両方式共通の高レベルコマンド＋記録）
+  tools.py         Strands Agent 用ツール
+  agent_method.py  Agent 方式（モデルの選択、システムプロンプト、実行）
+  recording.py     飛行の録画（mp4）
+  mission.py       MVP の GoalMission（指示文・固定ルール手順・成否判定）
+  harness.py       MVP の 1 試行の実行・評価・ログ
+  logger.py        JSONL ロガー
+  report.py        コンソール表示
+  missions/
+    spec.py          ミッション仕様（判断する側に渡す内容）
+    m3_inspection.py M3 構造物の点検の判定
+    m4_search.py     M4 捜索・偵察の判定
+    evaluation.py    判定の共通部分
+    monitor.py       飛行中のイベント（開口部の通過、確認完了など）の記録
+    metrics.py       指標の計算と再計画の判定
+    rule_r0.py       固定ルール方式 Rule-R0
+    runner.py        1 試行の実行（条件・方式・ログ・録画）
+scripts/
+  inspect_model.py・check_signs.py・test_controller.py  モデル検査・符号確認・FC 単体試験
+  measure_prereq.py    ミッション前の実測
+  show_environment.py  ミッションの環境をビューアで見る
+  show_agent_prompt.py Agent が受け取る内容を表示
+  run_experiment.py    M3・M4 の試行をまとめて実行
+  summarize.py・plot_trial.py  集計表、1 試行の図
 logs/            実行ログ（JSONL、git管理外）
 docs/            設計・検証メモ
 ```
@@ -200,6 +243,8 @@ docs/            設計・検証メモ
 - Strands Robots 経由でロードすると timestep は 0.002 s（x2.xml の 0.01 s ではない）。
 - `Robot(..., keyframe="hover")` は初期状態に反映されない（qpos z=0.1, ctrl=0 のまま）。
 - 地面はモデル上 10 m × 10 m の平面（`ground`, half-size 5 m）。MuJoCo の平面は衝突判定上は無限に広く、大きさは描画だけに効く。`FlightSession` は既定で 30 m × 30 m に描画する（`ground_half_size=15.0`、ビューアを開く前に設定）。
+- Claude 5 系（`claude-opus` など）は、Bedrock の Marketplace で利用の同意をしていないと `AccessDeniedException` になる。同意していない場合は `global.anthropic.claude-sonnet-4-6` などを ID で指定する。
+- 録画は 1 フレームあたり約 90 ms 余計にかかる（WSL2 の D3D12。影と反射は切っている）。
 - `model.body_inertia` は主慣性軸系の値で、機体軸とは並びが異なる。機体座標系では
   Ixx=0.0367, Iyy=0.0254, Izz=0.0605, Ixz=−0.0021 kg·m²（`drone_agent.sim.body_inertia`）。
   Ixz により roll と yaw がわずかに連成する。
