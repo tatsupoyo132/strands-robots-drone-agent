@@ -74,6 +74,9 @@ class ObstacleScan:
     ray_origin: np.ndarray = field(default_factory=lambda: np.zeros(3), compare=False, repr=False)
     ray_ends: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)), compare=False, repr=False)
     ray_kind: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int8), compare=False, repr=False)
+    # Unit normal of the surface at each ray end, pointing out of the obstacle
+    # (towards the sensor); zero for RAY_NO_HIT. The map pushes hits along it.
+    ray_normals: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)), compare=False, repr=False)
     # For logs and tests: the body name behind each band sector reading.
     bodies: dict[str, dict[int, str]] = field(default_factory=dict, compare=False, repr=False)
 
@@ -137,8 +140,8 @@ class RaycastSensor:
         self._down_dirs = self._up_dirs * np.array([1.0, 1.0, -1.0])
         self._ground_gid: dict[int, int] = {}  # per model, by id()
 
-    def _cast(self, m, d, origin, dirs, exclude_body, gid_ground) -> tuple[np.ndarray, np.ndarray]:
-        """Cast ``dirs`` from ``origin``; returns (geom id, distance), -1 for no hit within range.
+    def _cast(self, m, d, origin, dirs, exclude_body, gid_ground) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Cast ``dirs`` from ``origin``; returns (geom id, distance, surface normal), -1 for no hit within range.
 
         MuJoCo only intersects a ray with a plane inside the plane's drawn
         size, while for collisions the plane is unbounded. So the ground is
@@ -148,10 +151,12 @@ class RaycastSensor:
         n = len(dirs)
         geomid = np.full(n, -1, dtype=np.int32)
         dist = np.full(n, -1.0)
+        normal = np.zeros(3 * n)
         mujoco.mj_multiRay(
             m, d, np.asarray(origin, dtype=float), dirs.reshape(-1).copy(), None, 1, exclude_body,
-            geomid, dist, None, n, self.range_m,
+            geomid, dist, normal, n, self.range_m,
         )
+        normal = normal.reshape(n, 3)
         vz = dirs[:, 2]
         with np.errstate(divide="ignore", invalid="ignore"):
             t_ground = np.where(vz < 0, -origin[2] / vz, np.inf)
@@ -159,7 +164,8 @@ class RaycastSensor:
         ground = (t_ground <= self.range_m) & nothing_closer
         geomid[ground] = gid_ground
         dist[ground] = t_ground[ground]
-        return geomid, dist
+        normal[ground] = (0.0, 0.0, 1.0)
+        return geomid, dist, normal
 
     def scan(self, model: mujoco.MjModel, data: mujoco.MjData, origin: np.ndarray, exclude_body: int) -> ObstacleScan:
         origin = np.asarray(origin, dtype=float)
@@ -172,9 +178,9 @@ class RaycastSensor:
         def body_name(gi) -> str:
             return mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, model.geom_bodyid[gi]) or ""
 
-        ends, kinds = [], []
+        ends, kinds, normals = [], [], []
 
-        def record(dirs, geomid, dist) -> None:
+        def record(dirs, geomid, dist, normal) -> None:
             """Ray end points and kinds for the map."""
             hit = (geomid >= 0) & (dist >= 0) & (dist <= self.range_m)
             length = np.where(hit, dist, self.range_m)
@@ -183,9 +189,10 @@ class RaycastSensor:
             kind[hit & (geomid != gid_ground)] = RAY_OBSTACLE
             kind[hit & (geomid == gid_ground)] = RAY_GROUND
             kinds.append(kind)
+            normals.append(np.where(hit[:, None], normal, 0.0))
 
-        g, dist = self._cast(model, data, origin, self._band_dirs, exclude_body, gid_ground)
-        record(self._band_dirs, g, dist)
+        g, dist, nrm = self._cast(model, data, origin, self._band_dirs, exclude_body, gid_ground)
+        record(self._band_dirs, g, dist, nrm)
         ok = valid(g, dist)
         bands: dict[str, tuple[tuple[int, float], ...]] = {}
         bodies: dict[str, dict[int, str]] = {}
@@ -199,8 +206,8 @@ class RaycastSensor:
             bodies[name] = {s * SECTOR_DEG: body_name(nearest[s][1]) for s in sorted(nearest)}
 
         def cone(dirs) -> float | None:
-            gg, dd = self._cast(model, data, origin, dirs, exclude_body, gid_ground)
-            record(dirs, gg, dd)
+            gg, dd, nn = self._cast(model, data, origin, dirs, exclude_body, gid_ground)
+            record(dirs, gg, dd, nn)
             okk = valid(gg, dd)
             return float(dd[okk].min()) if okk.any() else None
 
@@ -214,5 +221,6 @@ class RaycastSensor:
             ray_origin=origin.copy(),
             ray_ends=np.vstack(ends),
             ray_kind=np.concatenate(kinds),
+            ray_normals=np.vstack(normals),
             bodies=bodies,
         )
