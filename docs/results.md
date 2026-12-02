@@ -167,3 +167,45 @@ python scripts/analyze_stops.py --stops-only logs/20261201T1{41527,42510,44138,4
 
 - 区分 A を減らすには、move_to の前に直線と地図の箱を照らし合わせる仕組みが考えられる（#38 で保留中のハーネス側のチェック）。
 - 区分 B は、機体が空ける距離（0.75 m）をツールの説明で伝えれば減る可能性がある。伝えない値として決めている（design.md §4.5）ので、変える場合は別の条件になる。
+
+## 7. 代表的な試行の図
+
+上から見た図（`scripts/plot_trial.py` で作成、x 右・y 上、単位 m）。
+灰色は実際の構造物（赤は -b の違い）、青は最後の結果で Agent が持っていた地図、黒は飛んだ経路（濃いほど高い）、
+橙 × は指示した目標、赤 × は `obstacle_stop`、緑は作業の完了、紫は開口部の通過。
+
+### 代表例
+
+| 図 | 内容 |
+|---|---|
+| ![](figures/m3-b_agent.png) | **M3-b Agent（成功、停止 11 回）**：閉じた W の前で何度も止まり（左の赤 ×）、外を回って N から入り、点検して E から出た（§6.3 の 2〜5） |
+| ![](figures/m3-b_r0.png) | **M3-b R0（未達）**：閉じた W の手前で止まって終了 |
+| ![](figures/m4-easy-a_agent.png) | **M4-easy-a Agent（成功、停止 2 回）**：地図に載っていた柵（x = 8）に向かって 2 回止まり、ゲート（y 2〜5）を見つけて抜けた（§6.3 の 1） |
+| ![](figures/m4-hard-a_agent.png) | **M4-hard-a Agent（成功、停止 4 回）**：袋小路で止まった後、北へ回り込んでゲートへ |
+| ![](figures/m4-hard-a_r0.png) | **M4-hard-a R0（未達）**：目標へまっすぐ向かい、袋小路で止まって終了 |
+
+### ほかの 7 試行の図
+
+| 条件 | Agent | R0 |
+|---|---|---|
+| M3-a | [成功、停止 0](figures/m3-a_agent.png) | [成功](figures/m3-a_r0.png) |
+| M4-easy-a | （上の表） | [成功](figures/m4-easy-a_r0.png) |
+| M4-easy-b | [成功、停止 0](figures/m4-easy-b_agent.png) | [未達、柵の手前で停止](figures/m4-easy-b_r0.png) |
+| M4-hard-b | [成功、停止 1](figures/m4-hard-b_agent.png) | [未達、袋小路で停止](figures/m4-hard-b_r0.png) |
+
+図は次のコマンドで作り直せる（12 試行すべて。§5 の試行一覧の run_id を `--out docs/figures/<条件>_<方式>.png` で描く）。
+
+```bash
+python scripts/plot_trial.py logs/20261201T142510Z_agent/20261201T142513Z_agent_M3-b-s1001_5e508c.jsonl --out docs/figures/m3-b_agent.png
+python scripts/plot_trial.py logs/20261202T141028Z_R0/20261202T141136Z_R0_M3-b-s1001_353108.jsonl --out docs/figures/m3-b_r0.png
+python scripts/plot_trial.py logs/20261201T145256Z_agent/20261201T145301Z_agent_M4-easy-a-s1001_b01e6b.jsonl --out docs/figures/m4-easy-a_agent.png
+python scripts/plot_trial.py logs/20261201T145845Z_agent/20261201T145850Z_agent_M4-hard-a-s1001_d7e54b.jsonl --out docs/figures/m4-hard-a_agent.png
+python scripts/plot_trial.py logs/20261202T141028Z_R0/20261202T142433Z_R0_M4-hard-a-s1001_9bc83f.jsonl --out docs/figures/m4-hard-a_r0.png
+python scripts/plot_trial.py logs/20261201T141527Z_agent/20261201T141530Z_agent_M3-a-s1001_1fb5b9.jsonl --out docs/figures/m3-a_agent.png
+python scripts/plot_trial.py logs/20261202T141028Z_R0/20261202T141030Z_R0_M3-a-s1001_e46d61.jsonl --out docs/figures/m3-a_r0.png
+python scripts/plot_trial.py logs/20261202T141028Z_R0/20261202T141150Z_R0_M4-easy-a-s1001_e081cd.jsonl --out docs/figures/m4-easy-a_r0.png
+python scripts/plot_trial.py logs/20261201T145608Z_agent/20261201T145613Z_agent_M4-easy-b-s1001_274e25.jsonl --out docs/figures/m4-easy-b_agent.png
+python scripts/plot_trial.py logs/20261202T141028Z_R0/20261202T141824Z_R0_M4-easy-b-s1001_157fea.jsonl --out docs/figures/m4-easy-b_r0.png
+python scripts/plot_trial.py logs/20261201T144138Z_agent/20261201T144144Z_agent_M4-hard-b-s1001_d88f6a.jsonl --out docs/figures/m4-hard-b_agent.png
+python scripts/plot_trial.py logs/20261202T141028Z_R0/20261202T142842Z_R0_M4-hard-b-s1001_f7caa5.jsonl --out docs/figures/m4-hard-b_r0.png
+```
