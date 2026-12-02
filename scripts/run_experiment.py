@@ -26,6 +26,9 @@ every seed would give the same result. Summaries pair that one R0 result
 with every seed of the Agent. (Once the position estimate error is in, #7,
 the seed matters for M3 too and this shortcut has to go.)
 
+--record chase | chase+overview saves a video of each flight next to its log
+(logs/<batch_id>/<run_id>.mp4; drone_agent.recording).
+
 Before running, the script warns if the working tree has uncommitted changes
 (those runs are excluded from the reported results, design.md §7.1). A trial
 that ends in a harness error is run again once with the same seed; the rerun
@@ -45,6 +48,7 @@ from drone_agent.agent_method import DEFAULT_MODEL, MODELS, AgentMethod
 from drone_agent.logger import DEFAULT_LOG_DIR
 from drone_agent.missions import rule_r0
 from drone_agent.missions.runner import ALL_CONDITIONS, TOOL_CALL_LIMIT, Condition, run_trial
+from drone_agent.recording import MODES
 
 METHODS = ("R0", "agent")
 HARNESS_RETRIES = 1
@@ -100,6 +104,9 @@ def main() -> int:
     ap.add_argument("--variant", default="a", choices=("a", "b"))
     ap.add_argument("--seeds", type=parse_seeds, default=parse_seeds("1001"), help="e.g. 1001-1005 or 1001,1003")
     ap.add_argument("--viewer", action="store_true")
+    ap.add_argument("--record", choices=MODES,
+                    help="save a video of each flight next to its log: chase (camera behind the drone) "
+                         "or chase+overview (plus a top-down view in the bottom-right corner)")
     args = ap.parse_args()
 
     conds = conditions(args)
@@ -127,14 +134,15 @@ def main() -> int:
     trials = []
     for k, cond in enumerate(conds, 1):
         r, path = run_trial(cond, args.method, execute, max_calls=TOOL_CALL_LIMIT,
-                            viewer=args.viewer, batch_id=batch_id)
+                            viewer=args.viewer, batch_id=batch_id, record=args.record)
         attempts = [path.name]
         for _ in range(HARNESS_RETRIES):
             if r["reason"] != "harness_error":
                 break
             print(f"  [{k}/{len(conds)}] {cond.name}: harness_error ({r.get('error')}); running again")
             r, path = run_trial(cond, args.method, execute, max_calls=TOOL_CALL_LIMIT,
-                                viewer=args.viewer, batch_id=batch_id, extra_meta={"retry_of": attempts[-1]})
+                                viewer=args.viewer, batch_id=batch_id, extra_meta={"retry_of": attempts[-1]},
+                                record=args.record)
             attempts.append(path.name)
         m = r["metrics"]
         print(f"  [{k}/{len(conds)}] {cond.name:20s} {r['reason']:15s} sim {m['sim_time_s']:6.1f} s  "

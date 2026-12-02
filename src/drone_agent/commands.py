@@ -71,6 +71,8 @@ class DroneCommands:
         self._internal: dict | None = None  # log-only details of the running command
         # Called with each finished call's record (after it is logged), e.g. the mission monitor.
         self.listeners: list[Callable[[dict], None]] = []
+        # Called with (index, name, inputs) just before a call runs, e.g. the video captions.
+        self.start_listeners: list[Callable[[int, str, dict], None]] = []
 
     # ------------------------------------------------------------ commands
 
@@ -137,6 +139,8 @@ class DroneCommands:
             end_reason = f"mission time limit of {limit:g} s used up"
             output = {"status": "mission_ended", "message": f"the mission has ended ({end_reason}); no more commands"}
         else:
+            for listen in self.start_listeners:
+                listen(n, name, inputs)
             try:
                 output = fn()
             except Exception as e:  # surface to the caller and log instead of crashing the run
