@@ -255,6 +255,8 @@ class _Supervisor:
             self.max_tilt = max(self.max_tilt, tilt)
             if sess.on_step:
                 sess.on_step(s, self.sp, out)
+            if sess.recorder is not None:
+                sess.recorder.on_step(s.time, s.pos, s.vel, float(s.rpy[2]))
             if (fault := sess._check(s, tilt, ground, other)) is not None:
                 self.outcome = fault
                 return True
@@ -361,6 +363,8 @@ class FlightSession:
             clock=lambda: float(self._d.time),
         )
         self._ground = False
+        # Optional video of the flight (recording.FlightRecorder): called at every control step.
+        self.recorder = None
         # Onboard sensing and 3D map (design.md §2.4): scanned at cfg.scan_hz
         # while a flight command runs, and once on reset.
         self.sensor = RaycastSensor()

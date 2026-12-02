@@ -4,3 +4,5 @@ mujoco==3.17.0
 numpy
 pillow
 scipy
+imageio[ffmpeg]
+opencv-python-headless

@@ -28,6 +28,7 @@ from drone_agent.logger import DEFAULT_LOG_DIR, RunLogger
 from drone_agent.missions import m3_inspection, m4_search
 from drone_agent.missions.metrics import detect_replans
 from drone_agent.missions.spec import m3_spec, m4_spec
+from drone_agent.recording import FlightRecorder
 
 # Tool-call budget per trial (an experiment safeguard, not told to the decision maker; design.md §2.2,
 # §7.4): max(Rule-R0's calls x 4, 60) -> M3 12 x 4 = 48, M4 5 x 4 = 20 -> 60.
@@ -112,13 +113,19 @@ def run_trial(
     log_dir: Path | str = DEFAULT_LOG_DIR,
     batch_id: str | None = None,
     extra_meta: dict | None = None,
+    record: str | None = None,
 ) -> tuple[dict, Path]:
-    """Run one trial and return (evaluation, log path). Exceptions become a harness_error trial."""
+    """Run one trial and return (evaluation, log path). Exceptions become a harness_error trial.
+
+    ``record``: a recording mode (recording.MODES) to save a video of the flight
+    next to the log (<run_id>.mp4), or None.
+    """
     cfg = FlightConfig()
     objects, start_xy, spec, monitor, evaluate, layout = scene(cond, cfg)
     session = FlightSession(cfg, objects=objects, viewer=viewer)
     evaluation: dict | None = None
     logger = RunLogger(f"{method}_{cond.name}", log_dir=log_dir, batch_id=batch_id)
+    recorder = None
     try:
         session.reset(start_xy)
         commands = DroneCommands(
@@ -140,6 +147,13 @@ def run_trial(
         )
         monitor.attach(session, logger)
         commands.listeners.append(monitor.command)
+        if record:
+            title = f"{cond.name}  {method}" + (f" ({execute.model_id})" if hasattr(execute, "model_id") else "")
+            recorder = FlightRecorder(session._m, session._d, session._bid, logger.path.with_suffix(".mp4"),
+                                      mode=record, title=title)
+            session.recorder = recorder
+            commands.start_listeners.append(recorder.command_started)
+            commands.listeners.append(recorder.command_finished)
         try:
             extra = execute(spec, commands) or {}
             evaluation = evaluate(spec, commands, monitor)
@@ -159,6 +173,9 @@ def run_trial(
                 evaluation["metrics"]["min_clearance"] = session.trial_clearance.to_dict()
                 evaluation["metrics"]["replans"] = len(replans)
     finally:
+        if recorder is not None:
+            session.recorder = None
+            logger.event("video", **recorder.close())
         logger.end(session, evaluation or {"success": False, "reason": "harness_error"})
         session.close()
     return evaluation, logger.path

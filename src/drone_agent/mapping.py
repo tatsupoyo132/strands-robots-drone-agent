@@ -109,12 +109,21 @@ class OccupancyMap:
             idx = self._flat_index(pts)
             idx = idx[self._flat[idx] != OCCUPIED]  # never clear an occupied voxel
             self._flat[idx] = FREE
-        # A hit lies on the obstacle's surface. Push it 1 mm on along its ray,
-        # into the obstacle: a surface exactly on a voxel boundary (walls at
-        # x = -4.0, jambs at y = +-1.0, ...) would otherwise mark the voxel
-        # on the free side, making the obstacle look a voxel closer.
+        # A hit lies on the obstacle's surface. Push it 1 mm into the obstacle,
+        # against the surface normal: a surface exactly on a voxel boundary
+        # (walls at x = -4.0, jambs at y = +-1.0, ...) would otherwise mark the
+        # voxel on the free side, making the obstacle look a voxel closer.
+        # Pushing along the ray instead (as before, issue #39) also moves the
+        # point sideways; near an edge of an opening that crosses the edge and
+        # marks the free voxel beside it. Without a normal (a scan made
+        # without one) the push falls back to the ray direction.
         is_hit = scan.ray_kind[keep] == RAY_OBSTACLE
-        hits = scan.ray_ends[keep][is_hit] + u[is_hit] * HIT_NUDGE_M
+        push = u[is_hit]
+        if len(scan.ray_normals) == len(scan.ray_kind):
+            n = scan.ray_normals[keep][is_hit]
+            has = np.linalg.norm(n, axis=1) > 0.5
+            push = np.where(has[:, None], -n, push)
+        hits = scan.ray_ends[keep][is_hit] + push * HIT_NUDGE_M
         if len(hits):
             self._flat[self._flat_index(hits)] = OCCUPIED
         self.scans += 1
