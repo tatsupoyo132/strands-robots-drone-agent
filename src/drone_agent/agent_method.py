@@ -102,8 +102,9 @@ class AgentMethod:
     and the three tools. It is cancelled when the mission ends (a fault or the
     mission time limit, DroneCommands.on_mission_end) or the tool-call budget is used
     up (on_budget_exhausted); which one is logged as ``cancelled_by``. After the
-    run, an ``agent`` record holds the agent's messages, token usage, cycle count
-    and per-cycle durations, the final text and the stop reason.
+    run, an ``agent`` record holds the whole conversation (copied as it is
+    built, before Strands trims it; #43), token usage, cycle count and
+    per-cycle durations, the final text and the stop reason.
 
     ``model`` overrides the Bedrock model (tests use a scripted model, no Bedrock).
     """
@@ -138,9 +139,11 @@ class AgentMethod:
         }
 
     def __call__(self, spec: dict, commands) -> dict:
+        import copy
         import time
 
         from strands import Agent
+        from strands.hooks import MessageAddedEvent
         from strands.tools.executors import SequentialToolExecutor
 
         from drone_agent.missions.spec import instruction
@@ -160,6 +163,13 @@ class AgentMethod:
             if not cancelled_by:
                 cancelled_by.append(why)
                 agent.cancel(message=f"stopped: {why}", after_current_tools=True)
+
+        # The whole conversation for the log (#43). Strands keeps only the latest
+        # 40 messages (SlidingWindowConversationManager) and trims at the END of
+        # the run, so agent.messages afterwards misses a long trial's start. Copy
+        # each message as it is added; what the Agent is given is not touched.
+        transcript: list[dict] = []
+        agent.add_hook(lambda event: transcript.append(copy.deepcopy(event.message)), MessageAddedEvent)
 
         commands.on_mission_end = lambda reason: cancel(f"mission ended ({reason})")
         commands.on_budget_exhausted = lambda: cancel("tool call budget exhausted")
@@ -185,7 +195,8 @@ class AgentMethod:
             "cycle_durations_s": [round(d, 3) for d in m.cycle_durations],
             "wall_s": wall,
             "error": None if error is None else f"{type(error).__name__}: {error}",
-            "messages": agent.messages,
+            "messages": transcript,  # every message, in order (not trimmed)
+            "messages_kept": len(agent.messages),  # how many the agent still held after the run
         }
         if logger is not None:
             logger.event("agent", **record)
