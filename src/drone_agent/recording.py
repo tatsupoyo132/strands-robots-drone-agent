@@ -8,7 +8,11 @@ does not appear: the video cuts from one command straight to the next.
 Views (``mode``):
     chase           a camera behind the drone, looking where it is flying
                     (the horizontal velocity, smoothed; it keeps its last
-                    heading while the drone hovers or climbs)
+                    heading while the drone hovers or climbs). If a wall is
+                    between the drone and the camera, the camera is pulled in
+                    in front of it (a ray from the drone, ``mj_ray``), so the
+                    view is not blocked at corners or in dead ends (#47): it
+                    comes in at once and goes back out over CAMERA_RETURN_S
     chase+overview  the same, with a top-down map of the whole flight area
                     (orthographic, square) in the bottom-right corner: the
                     drone as a red dot and its path as a yellow trail
@@ -51,6 +55,10 @@ RESULT_HOLD_S = 1.0  # a finished command's last frame is shown this long with i
 
 CHASE_DISTANCE_M = 3.5
 CHASE_ELEVATION_DEG = -15.0
+CAMERA_WALL_MARGIN_M = 0.3  # the camera stays this far in front of a wall between it and the drone
+CAMERA_RAY_START_M = 0.5  # the ray starts this far out from the drone, so it does not hit the drone itself
+CAMERA_MIN_DISTANCE_M = 0.6  # never closer to the drone than this
+CAMERA_RETURN_S = 0.5  # time to go back out the whole CHASE_DISTANCE_M once the wall is passed
 HEADING_MIN_SPEED = 0.3  # m/s: below this the heading is kept
 HEADING_TAU_S = 0.7  # smoothing time of the heading
 TRAIL_EVERY_S = 0.25  # one trail point per this much simulated time
@@ -91,6 +99,8 @@ class FlightRecorder:
         self._command = ""
         self._last_result = ""
         self._last_view: tuple[float, np.ndarray] | None = None  # (time, position) of the last frame
+        self._cam_distance = CHASE_DISTANCE_M  # chase camera's distance now (pulled in by walls)
+        self._cam_time: float | None = None  # sim time of the last chase camera update
         self._renderer: mujoco.Renderer | None = None
         self._inset: mujoco.Renderer | None = None
         self._inset_img: np.ndarray | None = None
@@ -162,9 +172,9 @@ class FlightRecorder:
         cam = mujoco.MjvCamera()
         cam.type = mujoco.mjtCamera.mjCAMERA_FREE
         cam.lookat[:] = pos
-        cam.distance = CHASE_DISTANCE_M
         cam.elevation = CHASE_ELEVATION_DEG
         cam.azimuth = math.degrees(math.atan2(self._heading[1], self._heading[0]))
+        cam.distance = self._chase_distance(t, np.asarray(pos, dtype=float), cam.azimuth, cam.elevation)
         self._renderer.update_scene(self.d, cam)
         self._no_shadows(self._renderer)
         frame = self._renderer.render().copy()
@@ -174,6 +184,28 @@ class FlightRecorder:
             self._paste_inset(frame, self._inset_img)
         self._draw_text(frame, t)
         return frame
+
+    def _wall_distance(self, pos: np.ndarray, azimuth_deg: float, elevation_deg: float) -> float:
+        """How far the camera can be from the drone before a wall: CHASE_DISTANCE_M if nothing is in the way."""
+        az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
+        to_camera = -np.array([math.cos(el) * math.cos(az), math.cos(el) * math.sin(az), math.sin(el)])
+        geom = np.zeros(1, dtype=np.int32)
+        hit = mujoco.mj_ray(self.m, self.d, pos + CAMERA_RAY_START_M * to_camera, to_camera,
+                            None, 1, self.body_id, geom)
+        if hit < 0:
+            return CHASE_DISTANCE_M
+        return max(CAMERA_MIN_DISTANCE_M, min(CHASE_DISTANCE_M, CAMERA_RAY_START_M + hit - CAMERA_WALL_MARGIN_M))
+
+    def _chase_distance(self, t: float, pos: np.ndarray, azimuth_deg: float, elevation_deg: float) -> float:
+        """Pulled in at once when a wall comes between; back out at CHASE_DISTANCE_M / CAMERA_RETURN_S."""
+        allowed = self._wall_distance(pos, azimuth_deg, elevation_deg)
+        dt = 0.0 if self._cam_time is None else max(0.0, t - self._cam_time)
+        self._cam_time = t
+        if allowed <= self._cam_distance:
+            self._cam_distance = allowed
+        else:
+            self._cam_distance = min(allowed, self._cam_distance + CHASE_DISTANCE_M / CAMERA_RETURN_S * dt)
+        return self._cam_distance
 
     def _render_inset(self, pos: np.ndarray) -> np.ndarray:
         """Top-down orthographic map of the flight area with the drone and its trail."""
