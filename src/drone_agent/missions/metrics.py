@@ -154,7 +154,8 @@ def trial_metrics(records: list[dict]) -> dict:
         "method": start.get("method", start.get("mode")),
         "condition": cond.get("name"),
         "mission": cond.get("mission"),
-        "level": cond.get("level") if cond.get("mission") == "M4" else None,
+        "level": cond.get("level") if cond.get("mission") in ("M4", "M7") else None,
+        "openings": cond.get("openings") if cond.get("mission") == "M7" else None,
         "variant": cond.get("variant"),
         "seed": start.get("seed"),
         "model": start.get("model"),
@@ -197,4 +198,8 @@ def trial_metrics(records: list[dict]) -> dict:
         "openings_entered": ";".join(m.get("openings_entered", [])) or None,
         "openings_exited": ";".join(m.get("openings_exited", [])) or None,
         "min_clearance_m": (m.get("min_clearance") or {}).get("min_clearance_m"),
+        # M7 (design.md §3.9)
+        "dead_ends": m.get("dead_ends"),
+        "dead_ends_entered": m.get("dead_ends_entered"),
+        "dead_end_reentries": m.get("dead_end_reentries"),
     }

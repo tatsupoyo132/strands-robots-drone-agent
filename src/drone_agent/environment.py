@@ -18,6 +18,7 @@ Conventions:
 
 from __future__ import annotations
 
+import math
 from collections import deque
 from dataclasses import dataclass
 
@@ -489,6 +490,19 @@ Cell = tuple[int, int]
 def m7_cell_center(cell: Cell) -> tuple[float, float]:
     """x, y of a maze cell's centre."""
     return (M7_ORIGIN[0] + (cell[0] + 0.5) * M7_CELL_M, M7_ORIGIN[1] + (cell[1] + 0.5) * M7_CELL_M)
+
+
+def m7_cell_at(x: float, y: float, margin: float = 0.0) -> Cell | None:
+    """The maze cell that (x, y) is in, at least ``margin`` inside its edges; None if not in one
+    (outside the maze, or within ``margin`` of a cell's edge)."""
+    u, v = (x - M7_ORIGIN[0]) / M7_CELL_M, (y - M7_ORIGIN[1]) / M7_CELL_M
+    i, j = math.floor(u), math.floor(v)
+    if not (0 <= i < M7_COLS and 0 <= j < M7_ROWS):
+        return None
+    m = margin / M7_CELL_M
+    if min(u - i, i + 1 - u, v - j, j + 1 - v) < m:
+        return None
+    return (i, j)
 
 
 @dataclass(frozen=True)
