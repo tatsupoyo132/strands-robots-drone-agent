@@ -1,8 +1,8 @@
-"""Running one M3 / M4 trial for any decision maker (design.md §2.2, §6).
+"""Running one M3 / M4 / M7 trial for any decision maker (design.md §2.2, §6).
 
     1. build the scene for the condition and place the drone on its pad
     2. start the run log (run_start: condition, seed, mission specification,
-       the true scene -- every object placed, and the M4 layout -- and the
+       the true scene -- every object placed, and the M4 / M7 layout -- and the
        onboard settings: sensor, map, avoidance, obstacle list)
     3. attach the mission monitor (events also go to the log)
     4. run the decision maker (Rule-R0 here; the Agent later)
@@ -22,17 +22,25 @@ from pathlib import Path
 
 from drone_agent import avoidance, map_summary, mapping, sensors
 from drone_agent.commands import DroneCommands
-from drone_agent.environment import M3_HOME, M4_START, m3_objects, m4_layout, m4_objects
+from drone_agent.environment import M3_HOME, M4_START, M7_START, m3_objects, m4_layout, m4_objects, m7_layout, m7_objects
 from drone_agent.flight import FlightConfig, FlightSession
 from drone_agent.logger import DEFAULT_LOG_DIR, RunLogger
-from drone_agent.missions import m3_inspection, m4_search
+from drone_agent.missions import m3_inspection, m4_search, m7_maze
 from drone_agent.missions.metrics import detect_replans
-from drone_agent.missions.spec import m3_spec, m4_spec
+from drone_agent.missions.spec import m3_spec, m4_spec, m7_spec
 from drone_agent.recording import FlightRecorder
 
 # Tool-call budget per trial (an experiment safeguard, not told to the decision maker; design.md §2.2,
 # §7.4): max(Rule-R0's calls x 4, 60) -> M3 12 x 4 = 48, M4 5 x 4 = 20 -> 60.
 TOOL_CALL_LIMIT = 60
+# M7: exploring the maze takes more calls (design.md §3.9, 2026-12-04).
+M7_TOOL_CALL_LIMIT = 100
+
+
+def tool_call_limit(mission: str) -> int:
+    """The tool-call budget of a mission."""
+    return M7_TOOL_CALL_LIMIT if mission == "M7" else TOOL_CALL_LIMIT
+
 
 # execute(spec, commands) runs the decision maker and may return extra metrics.
 Executor = Callable[[dict, DroneCommands], dict | None]
@@ -40,15 +48,18 @@ Executor = Callable[[dict, DroneCommands], dict | None]
 
 @dataclass(frozen=True)
 class Condition:
-    mission: str  # "M3" | "M4"
-    variant: str = "a"  # "a" as mapped, "b" differs from the map
-    level: str = "easy"  # M4 only: "easy" | "hard"
-    seed: int = 1001  # M4: the woods' layout; M3: only pairs the trials (its scene does not change)
+    mission: str  # "M3" | "M4" | "M7"
+    variant: str = "a"  # "a" as mapped, "b" differs from the map (M3, M4; M7 has no -b)
+    level: str = "easy"  # M4, M7: "easy" | "hard"
+    seed: int = 1001  # M4: the woods' layout; M7: the maze; M3: only pairs the trials (its scene does not change)
+    openings: str = "full"  # M7 only: the entrance and exit, "full" | "window"
 
     @property
     def name(self) -> str:
         if self.mission == "M3":
             return f"M3-{self.variant}-s{self.seed}"
+        if self.mission == "M7":
+            return f"M7-{self.level}-{self.openings}-s{self.seed}"
         return f"M4-{self.level}-{self.variant}-s{self.seed}"
 
 
@@ -60,6 +71,9 @@ ALL_CONDITIONS = (
     Condition("M4", "a", "hard"),
     Condition("M4", "b", "hard"),
 )
+
+# M7 (design.md §3.9): not in ALL_CONDITIONS -- Rule-R0 cannot get through a maze, it is for the Agent.
+M7_CONDITIONS = tuple(Condition("M7", level=lv, openings=op) for lv in ("easy", "hard") for op in ("full", "window"))
 
 
 def onboard_config() -> dict:
@@ -100,6 +114,17 @@ def scene(cond: Condition, cfg: FlightConfig):
             m4_search.M4Monitor(spec=spec),
             m4_search.evaluate,
             layout,
+        )
+    if cond.mission == "M7":
+        spec = m7_spec(cfg)
+        lay = m7_layout(cond.seed, cond.level)
+        return (
+            m7_objects(cond.seed, cond.level, cond.openings),
+            M7_START,
+            spec,
+            m7_maze.M7Monitor(spec=spec, layout=lay),
+            m7_maze.evaluate,
+            m7_maze.layout_record(lay, cond.openings),
         )
     raise ValueError(f"unknown mission {cond.mission!r}")
 
