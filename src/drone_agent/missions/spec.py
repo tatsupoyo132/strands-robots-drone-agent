@@ -17,6 +17,10 @@ what is told and what is simulated cannot drift apart.
     M4: start, search target, landing zone and the flight area only. No
         obstacle is known (design.md §3.4); the landing zone depends on the
         level (easy / hard).
+    M7: start, landing zone and the flight area only, and that walls stand
+        between them (design.md §3.9). Not told: that it is a maze, the wall
+        height, where the entrance and exit are, the window heights. The
+        level and the openings (full / window) do not change the specification.
 """
 
 from __future__ import annotations
@@ -37,6 +41,9 @@ from drone_agent.environment import (
     M4_OBSERVE_HOLD_S,
     M4_START,
     M4_TARGET,
+    M7_GOAL,
+    M7_LANDING_RADIUS,
+    M7_START,
     TARGET_SIZE,
     WALL_THICKNESS,
     m3_objects,
@@ -48,6 +55,9 @@ from drone_agent.flight import FlightConfig
 # stops; reference route round the dead end) 57.3 s -> 180 s; both levels use the larger.
 M3_MISSION_TIME_S = 260.0
 M4_MISSION_TIME_S = 180.0
+# M7: no Rule-R0 run gets through the maze; fixed from the shortest way flown with fixed
+# waypoints (scripts/measure_m7_route.py, 2026-12-05): hard/window 130.9 s -> 400 s, used for all.
+M7_MISSION_TIME_S = 400.0
 
 M3_HOME_RADIUS_M = 0.5
 INSPECT_POSITION_TOL_M = 0.3
@@ -180,6 +190,27 @@ def m4_spec(level: str = "easy", cfg: FlightConfig | None = None) -> dict:
     }
 
 
+def m7_spec(cfg: FlightConfig | None = None) -> dict:
+    """M7 maze without a map: start, landing zone and the flight area; walls are known to be there, not where."""
+    cfg = cfg or FlightConfig()
+    return {
+        "mission": "M7 maze",
+        "frame": FRAME,
+        "start": {"position": _r(M7_START)},
+        "landing_zone": {"center": _r(M7_GOAL), "radius_m": M7_LANDING_RADIUS},
+        "known_obstacles": [],
+        "notes": [
+            "Walls stand between the start and the landing zone. Their layout and where to pass through "
+            "are unknown: find a way with the drone's sensors.",
+        ],
+        "rules": [
+            "Take off from the start.",
+            "Land in the landing zone within radius_m of its centre.",
+        ],
+        "limits": _limits(cfg, M7_MISSION_TIME_S),
+    }
+
+
 def for_decision_maker(spec: dict) -> dict:
     """The specification as given to the decision maker: without the mission time limit.
 
@@ -199,6 +230,11 @@ def instruction(spec: dict) -> str:
             "ミッション: 発着点から離陸し、倉庫の開口部から屋内に入り、点検対象を "
             f"{order} の順に点検してください（各点検地点で指定の向きを向き、指定の時間その場に留まる）。"
             "点検のあと、開口部から外に出て、発着点に着陸してください。"
+        )
+    elif spec["mission"].startswith("M7"):
+        task = (
+            "ミッション: 発着点から離陸し、着陸ゾーンに着陸してください。"
+            "発着点と着陸ゾーンの間は壁で仕切られており、壁の配置や通り抜けられる場所は分かっていません。"
         )
     else:
         task = (

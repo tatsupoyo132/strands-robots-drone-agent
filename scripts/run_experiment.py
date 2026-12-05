@@ -1,4 +1,4 @@
-"""Run a batch of M3 / M4 trials (design.md §7; issue #17).
+"""Run a batch of M3 / M4 / M7 trials (design.md §7; issue #17).
 
 One invocation is one batch: every trial's log goes to logs/<batch_id>/,
 and logs/<batch_id>/batch.json lists the arguments and the trials.
@@ -7,6 +7,7 @@ Usage:
     python scripts/run_experiment.py --conditions all --method R0 --seeds 1001-1010
     python scripts/run_experiment.py --mission M3 --variant b --method R0 --seeds 1001-1005
     python scripts/run_experiment.py --mission M4 --level hard --variant b --method R0 --seeds 1001,1003
+    python scripts/run_experiment.py --mission M7 --level hard --openings window --method agent --seeds 1001 --yes
 
 Methods: R0 (Rule-R0, no Bedrock) and agent (a Strands Agent on Bedrock). For
 the agent, --model picks the model: a short name (nova-lite = default,
@@ -26,6 +27,11 @@ every seed would give the same result. Summaries pair that one R0 result
 with every seed of the Agent. (Once the position estimate error is in, #7,
 the seed matters for M3 too and this shortcut has to go.)
 
+M7 (the maze, design.md §3.9) is for the agent only: Rule-R0 flies the
+specification's map and a maze is not on it. --conditions m7 runs its four
+conditions (easy / hard x full / window). The tool-call budget is 100 for M7
+and 60 for M3 / M4 (runner.tool_call_limit).
+
 --record chase | chase+overview saves a video of each flight next to its log
 (logs/<batch_id>/<run_id>.mp4; drone_agent.recording).
 
@@ -38,6 +44,7 @@ records which run it repeats (``retry_of``). No Bedrock calls for R0.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import subprocess
 import sys
@@ -47,7 +54,7 @@ from pathlib import Path
 from drone_agent.agent_method import DEFAULT_MODEL, MODELS, AgentMethod
 from drone_agent.logger import DEFAULT_LOG_DIR
 from drone_agent.missions import rule_r0
-from drone_agent.missions.runner import ALL_CONDITIONS, TOOL_CALL_LIMIT, Condition, run_trial
+from drone_agent.missions.runner import ALL_CONDITIONS, M7_CONDITIONS, Condition, run_trial, tool_call_limit
 from drone_agent.recording import MODES
 
 METHODS = ("R0", "agent")
@@ -77,17 +84,24 @@ def git_dirty() -> bool:
 def conditions(args) -> list[Condition]:
     if args.conditions == "all":
         base = ALL_CONDITIONS
+    elif args.conditions == "m7":
+        base = M7_CONDITIONS
     else:
         if not args.mission:
-            raise SystemExit("give --mission (or --conditions all)")
-        base = (Condition(args.mission, args.variant, args.level),)
+            raise SystemExit("give --mission (or --conditions all / m7)")
+        if args.mission == "M7":
+            base = (Condition("M7", level=args.level, openings=args.openings),)
+        else:
+            base = (Condition(args.mission, args.variant, args.level),)
+    if args.method == "R0" and any(c.mission == "M7" for c in base):
+        raise SystemExit("M7 is for --method agent only: Rule-R0 cannot get through a maze that is not on its map")
     out = []
     for c in base:
         seeds = args.seeds[:1] if (args.method, c.mission) in SEED_INDEPENDENT else args.seeds
         if len(seeds) < len(args.seeds):
             print(f"note: {args.method} on {c.mission}-{c.variant} runs once (seed {seeds[0]}): "
                   f"the scene does not change with the seed and the result would be the same for every seed")
-        out += [Condition(c.mission, c.variant, c.level, s) for s in seeds]
+        out += [dataclasses.replace(c, seed=s) for s in seeds]
     return out
 
 
@@ -98,10 +112,12 @@ def main() -> int:
                     help="model for --method agent: " + ", ".join(f"{k} ({v})" for k, v in MODELS.items())
                     + "; or any Bedrock model id")
     ap.add_argument("--yes", action="store_true", help="confirm Bedrock calls for --method agent")
-    ap.add_argument("--conditions", choices=("all",), help="the six conditions of design.md §7.3")
-    ap.add_argument("--mission", choices=("M3", "M4"))
+    ap.add_argument("--conditions", choices=("all", "m7"),
+                    help="all: the six M3 / M4 conditions of design.md §7.3; m7: the four M7 conditions (§3.9)")
+    ap.add_argument("--mission", choices=("M3", "M4", "M7"))
     ap.add_argument("--level", default="easy", choices=("easy", "hard"))
-    ap.add_argument("--variant", default="a", choices=("a", "b"))
+    ap.add_argument("--variant", default="a", choices=("a", "b"), help="M3 / M4")
+    ap.add_argument("--openings", default="full", choices=("full", "window"), help="M7: the entrance and exit")
     ap.add_argument("--seeds", type=parse_seeds, default=parse_seeds("1001"), help="e.g. 1001-1005 or 1001,1003")
     ap.add_argument("--viewer", action="store_true")
     ap.add_argument("--record", choices=MODES,
@@ -133,14 +149,14 @@ def main() -> int:
 
     trials = []
     for k, cond in enumerate(conds, 1):
-        r, path = run_trial(cond, args.method, execute, max_calls=TOOL_CALL_LIMIT,
+        r, path = run_trial(cond, args.method, execute, max_calls=tool_call_limit(cond.mission),
                             viewer=args.viewer, batch_id=batch_id, record=args.record)
         attempts = [path.name]
         for _ in range(HARNESS_RETRIES):
             if r["reason"] != "harness_error":
                 break
             print(f"  [{k}/{len(conds)}] {cond.name}: harness_error ({r.get('error')}); running again")
-            r, path = run_trial(cond, args.method, execute, max_calls=TOOL_CALL_LIMIT,
+            r, path = run_trial(cond, args.method, execute, max_calls=tool_call_limit(cond.mission),
                                 viewer=args.viewer, batch_id=batch_id, extra_meta={"retry_of": attempts[-1]},
                                 record=args.record)
             attempts.append(path.name)
