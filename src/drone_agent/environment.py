@@ -432,3 +432,227 @@ def m4_objects(variant: str = "a", seed: int = 1001, level: str = "easy") -> lis
         for name, lo, hi in _variant_b_walls(layout):
             objs.append(box(name, lo, hi, RED))
     return objs
+
+
+# ---------------------------------------------------------------- M7 maze
+# M7 (design.md §3.9, issue #45): the start and the goal are outside a maze of
+# tall walls, and the only way from one to the other is through it.
+#
+#   x: -12 .. -8   the start area (west of the maze)
+#      -8 ..  8    the maze: 4 x 6 cells of 4 m (x 4 cells, y 6 cells)
+#       8 .. 12    the goal area (east of the maze)
+#
+# The maze's west and east outer walls run past the flight area (y -15..15),
+# so the start area and the goal area are joined only through the maze: in by
+# the entrance (a gap in the west wall), out by the exit (a gap in the east
+# wall). The walls are higher than the abort height, so the maze can be
+# neither overflown nor seen over. Nothing is on the map: the drone only knows
+# the start and the goal.
+#
+# The maze is dug by a depth-first search from the entrance cell ("recursive
+# backtracker"): every cell is reached and there is exactly one way between
+# any two cells (hard). Mazes whose way through is shorter than
+# M7_HARD_MIN_PATH cells are dug again (same random stream), so that every
+# hard maze has a long way. easy is the same maze for the seed with a few more
+# inner walls taken out, which makes loops (more than one way round). The
+# seed also places the entrance and the exit.
+#
+# Openings: "full" -- the entrance and the exit are gaps the whole height of
+# the wall; "window" -- they are windows M7_WINDOW_HEIGHT tall, wall below
+# and above, at a height the seed picks from M7_WINDOW_BOTTOMS (entrance and
+# exit separately). The maze is the same for both, so only the openings differ.
+#
+# Cells are (i, j): i along x, j along y, (0, 0) at the south-west corner of
+# the maze. Walls sit on the grid lines, M7_WALL_THICKNESS thick and centred
+# on them: the free corridor is M7_CELL_M - M7_WALL_THICKNESS = 3.5 m.
+
+M7_LEVELS = ("easy", "hard")
+M7_COLS = 4  # cells along x
+M7_ROWS = 6  # cells along y
+M7_CELL_M = 4.0
+M7_ORIGIN = (-8.0, -12.0)  # x, y of the maze's south-west corner
+M7_WALL_THICKNESS = 0.5
+M7_TALL = 12.0  # above the 9.0 m abort height, so never overflown
+M7_SIDE_SPAN = (-15.0, 15.0)  # the west / east outer walls run past the +-12.5 m abort bounds: no way round
+M7_EASY_REMOVED_WALLS = 3  # inner walls taken out of the hard maze for easy
+M7_HARD_MIN_PATH = 14  # cells: shorter ways through are dug again
+M7_OPENINGS = ("full", "window")
+M7_WINDOW_HEIGHT = 2.5  # m: 0.75 m avoidance clearance above and below leaves 1.0 m to fly through
+M7_WINDOW_BOTTOMS = (1.0, 3.0, 5.0)  # m: the highest window, 5.0..7.5, is below the 8 m target limit
+M7_START = (-10.0, -10.0)  # in the start area (data only: the drone starts here)
+M7_GOAL = (10.0, 10.0)  # in the goal area: land here
+M7_LANDING_RADIUS = 1.0
+
+Cell = tuple[int, int]
+
+
+def m7_cell_center(cell: Cell) -> tuple[float, float]:
+    """x, y of a maze cell's centre."""
+    return (M7_ORIGIN[0] + (cell[0] + 0.5) * M7_CELL_M, M7_ORIGIN[1] + (cell[1] + 0.5) * M7_CELL_M)
+
+
+@dataclass(frozen=True)
+class M7Layout:
+    level: str
+    seed: int
+    entrance_row: int  # the gap in the west wall is beside cell (0, entrance_row)
+    exit_row: int  # the gap in the east wall is beside cell (M7_COLS - 1, exit_row)
+    entrance_window_z: tuple  # (bottom, top) of the entrance when it is a window
+    exit_window_z: tuple  # (bottom, top) of the exit when it is a window
+    passages: frozenset  # frozenset of frozenset({cell_a, cell_b}): no wall between the two
+    path: tuple  # the shortest way through the maze, entrance cell to exit cell
+
+    @property
+    def entrance_cell(self) -> Cell:
+        return (0, self.entrance_row)
+
+    @property
+    def exit_cell(self) -> Cell:
+        return (M7_COLS - 1, self.exit_row)
+
+    def open_between(self, a: Cell, b: Cell) -> bool:
+        return frozenset((a, b)) in self.passages
+
+    def neighbours(self, cell: Cell) -> list[Cell]:
+        return [c for c in _grid_neighbours(cell) if self.open_between(cell, c)]
+
+    def dead_ends(self) -> list[Cell]:
+        """Cells with only one way out (the entrance and exit cells are not counted)."""
+        cells = [(i, j) for i in range(M7_COLS) for j in range(M7_ROWS)]
+        return [c for c in cells if len(self.neighbours(c)) == 1 and c not in (self.entrance_cell, self.exit_cell)]
+
+
+def _grid_neighbours(cell: Cell) -> list[Cell]:
+    i, j = cell
+    near = [(i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)]
+    return [(a, b) for a, b in near if 0 <= a < M7_COLS and 0 <= b < M7_ROWS]
+
+
+def _dig_maze(rng: np.random.Generator, first: Cell) -> set:
+    """Depth-first maze from ``first``: the passages of a maze with exactly one way between any two cells."""
+    passages: set = set()
+    visited = {first}
+    stack = [first]
+    while stack:
+        cell = stack[-1]
+        todo = [c for c in _grid_neighbours(cell) if c not in visited]
+        if not todo:
+            stack.pop()  # nowhere new to go from here: step back
+            continue
+        nxt = todo[int(rng.integers(len(todo)))]
+        passages.add(frozenset((cell, nxt)))
+        visited.add(nxt)
+        stack.append(nxt)
+    return passages
+
+
+def _shortest_path(passages: set, first: Cell, last: Cell) -> tuple:
+    prev = {first: None}
+    queue = deque([first])
+    while queue:
+        cell = queue.popleft()
+        if cell == last:
+            break
+        for c in _grid_neighbours(cell):
+            if c not in prev and frozenset((cell, c)) in passages:
+                prev[c] = cell
+                queue.append(c)
+    path, cell = [], last
+    while cell is not None:
+        path.append(cell)
+        cell = prev[cell]
+    return tuple(reversed(path))
+
+
+def m7_layout(seed: int, level: str = "hard") -> M7Layout:
+    """The maze for ``seed``. Same seed, same maze (and entrance / exit); easy = the hard maze with a few inner walls taken out."""
+    if level not in M7_LEVELS:
+        raise ValueError(f"unknown level {level!r}")
+    rng = np.random.default_rng(seed)
+    for _ in range(100):
+        entrance_row, exit_row = (int(v) for v in rng.integers(M7_ROWS, size=2))
+        first, last = (0, entrance_row), (M7_COLS - 1, exit_row)
+        passages = _dig_maze(rng, first)
+        if len(_shortest_path(passages, first, last)) >= M7_HARD_MIN_PATH:
+            break
+    else:
+        raise RuntimeError(f"no M7 maze with a way of {M7_HARD_MIN_PATH} cells found for seed {seed}")
+    windows = [float(M7_WINDOW_BOTTOMS[int(k)]) for k in rng.integers(len(M7_WINDOW_BOTTOMS), size=2)]
+    entrance_z, exit_z = ((b, b + M7_WINDOW_HEIGHT) for b in windows)
+    if level == "easy":
+        all_inner = {frozenset((c, n)) for i in range(M7_COLS) for j in range(M7_ROWS)
+                     for c in [(i, j)] for n in _grid_neighbours(c)}
+        walls = sorted(all_inner - passages, key=lambda w: sorted(w))
+        for k in rng.choice(len(walls), size=M7_EASY_REMOVED_WALLS, replace=False):
+            passages.add(walls[int(k)])
+    return M7Layout(level, seed, entrance_row, exit_row, entrance_z, exit_z, frozenset(passages),
+                    _shortest_path(passages, first, last))
+
+
+def _m7_wall_runs(layout: M7Layout) -> list[tuple[str, int, int, int]]:
+    """Walls as runs along the grid lines: (axis, line index, first cell, last cell).
+
+    axis "x": the line x = ORIGIN_x + k * CELL (a wall facing +-x, running along y);
+    axis "y": the line y = ORIGIN_y + k * CELL. Neighbouring closed segments on
+    the same line are merged into one run (fewer boxes).
+    """
+    runs = []
+    for axis, lines, cells in (("x", M7_COLS, M7_ROWS), ("y", M7_ROWS, M7_COLS)):
+        for k in range(lines + 1):
+            start = None
+            for m in range(cells + 1):
+                closed = False
+                if m < cells:
+                    if axis == "x" and k == 0:
+                        closed = m != layout.entrance_row
+                    elif axis == "x" and k == lines:
+                        closed = m != layout.exit_row
+                    elif k in (0, lines):
+                        closed = True  # the north / south outer wall
+                    else:
+                        a, b = ((k - 1, m), (k, m)) if axis == "x" else ((m, k - 1), (m, k))
+                        closed = not layout.open_between(a, b)
+                if closed and start is None:
+                    start = m
+                elif not closed and start is not None:
+                    runs.append((axis, k, start, m - 1))
+                    start = None
+    return runs
+
+
+def m7_objects(seed: int = 1001, level: str = "hard", openings: str = "full") -> list[dict]:
+    """Static objects for M7 (maze without a map): the maze walls. All are off the map.
+
+    The west and east outer walls are carried on past the maze to y = -15 / 15
+    (outside the flight area), so there is no way round the maze.
+
+    Args:
+        openings: ``"full"`` (the entrance and exit are full-height gaps) or
+            ``"window"`` (they are windows, wall below and above).
+    """
+    if openings not in M7_OPENINGS:
+        raise ValueError(f"unknown openings {openings!r}")
+    layout = m7_layout(seed, level)
+    h = M7_WALL_THICKNESS / 2
+    ox, oy = M7_ORIGIN
+    objs = []
+    for n, (axis, k, first, last) in enumerate(_m7_wall_runs(layout)):
+        if axis == "x":
+            line = ox + k * M7_CELL_M
+            lo_y, hi_y = oy + first * M7_CELL_M - h, oy + (last + 1) * M7_CELL_M + h
+            lo, hi = (line - h, lo_y, 0.0), (line + h, hi_y, M7_TALL)
+        else:
+            line = oy + k * M7_CELL_M
+            lo, hi = (ox + first * M7_CELL_M - h, line - h, 0.0), (ox + (last + 1) * M7_CELL_M + h, line + h, M7_TALL)
+        objs.append(box(f"m7_wall_{axis}{k}_{n:02d}", lo, hi))
+    if openings == "window":  # wall below and above the entrance and the exit
+        for side, x, row, (zb, zt) in (("entrance", ox, layout.entrance_row, layout.entrance_window_z),
+                                       ("exit", ox + M7_COLS * M7_CELL_M, layout.exit_row, layout.exit_window_z)):
+            y0, y1 = oy + row * M7_CELL_M, oy + (row + 1) * M7_CELL_M
+            objs.append(box(f"m7_{side}_below", (x - h, y0, 0.0), (x + h, y1, zb)))
+            objs.append(box(f"m7_{side}_above", (x - h, y0, zt), (x + h, y1, M7_TALL)))
+    # The west / east outer walls carried on past the maze, out of the flight area: no way round.
+    for side, x in (("west", ox), ("east", ox + M7_COLS * M7_CELL_M)):
+        objs.append(box(f"m7_wall_{side}_south", (x - h, M7_SIDE_SPAN[0], 0.0), (x + h, oy + h, M7_TALL)))
+        objs.append(box(f"m7_wall_{side}_north", (x - h, oy + M7_ROWS * M7_CELL_M - h, 0.0), (x + h, M7_SIDE_SPAN[1], M7_TALL)))
+    return objs
