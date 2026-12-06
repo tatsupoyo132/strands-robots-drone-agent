@@ -33,13 +33,16 @@ from drone_agent.recording import FlightRecorder
 # Tool-call budget per trial (an experiment safeguard, not told to the decision maker; design.md §2.2,
 # §7.4): max(Rule-R0's calls x 4, 60) -> M3 12 x 4 = 48, M4 5 x 4 = 20 -> 60.
 TOOL_CALL_LIMIT = 60
-# M7: exploring the maze takes more calls (design.md §3.9, 2026-12-04).
-M7_TOOL_CALL_LIMIT = 100
+# Exploring without a map takes more calls: M7 (design.md §3.9, 2026-12-04) and M3 without the
+# building map (§3.3, 2026-12-06).
+EXPLORE_TOOL_CALL_LIMIT = 100
+M7_TOOL_CALL_LIMIT = EXPLORE_TOOL_CALL_LIMIT
 
 
-def tool_call_limit(mission: str) -> int:
-    """The tool-call budget of a mission."""
-    return M7_TOOL_CALL_LIMIT if mission == "M7" else TOOL_CALL_LIMIT
+def tool_call_limit(cond: "Condition") -> int:
+    """The tool-call budget of a condition."""
+    explore = cond.mission == "M7" or (cond.mission == "M3" and not cond.building_map)
+    return EXPLORE_TOOL_CALL_LIMIT if explore else TOOL_CALL_LIMIT
 
 
 # execute(spec, commands) runs the decision maker and may return extra metrics.
@@ -53,11 +56,12 @@ class Condition:
     level: str = "easy"  # M4, M7: "easy" | "hard"
     seed: int = 1001  # M4: the woods' layout; M7: the maze; M3: only pairs the trials (its scene does not change)
     openings: str = "full"  # M7 only: the entrance and exit, "full" | "window"
+    building_map: bool = True  # M3 only: False = the building's layout is not given (spec.m3_spec)
 
     @property
     def name(self) -> str:
         if self.mission == "M3":
-            return f"M3-{self.variant}-s{self.seed}"
+            return f"M3-{self.variant}{'' if self.building_map else '-nomap'}-s{self.seed}"
         if self.mission == "M7":
             return f"M7-{self.level}-{self.openings}-s{self.seed}"
         return f"M4-{self.level}-{self.variant}-s{self.seed}"
@@ -102,7 +106,7 @@ def onboard_config() -> dict:
 def scene(cond: Condition, cfg: FlightConfig):
     """(objects, start_xy, spec, monitor, evaluate, true layout for the log) for a condition."""
     if cond.mission == "M3":
-        spec = m3_spec(cfg)
+        spec = m3_spec(cfg, building_map=cond.building_map)
         return m3_objects(cond.variant), M3_HOME, spec, m3_inspection.M3Monitor(spec=spec), m3_inspection.evaluate, None
     if cond.mission == "M4":
         spec = m4_spec(cond.level, cfg)

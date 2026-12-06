@@ -52,7 +52,9 @@ def parse_seeds(text: str | None) -> set[int] | None:
 
 
 def condition_key(row: dict) -> str:
-    return f"{row['mission']}-{row['variant']}" if row["mission"] == "M3" else f"M4-{row['level']}-{row['variant']}"
+    if row["mission"] == "M3":
+        return f"M3-{row['variant']}" + ("-nomap" if row.get("building_map") is False else "")
+    return f"M4-{row['level']}-{row['variant']}"
 
 
 def load_rows(log_dir: Path, batches: list[str] | None) -> tuple[list[dict], dict[str, int]]:

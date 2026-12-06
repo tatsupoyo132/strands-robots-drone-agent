@@ -8,6 +8,7 @@ Usage:
     python scripts/run_experiment.py --mission M3 --variant b --method R0 --seeds 1001-1005
     python scripts/run_experiment.py --mission M4 --level hard --variant b --method R0 --seeds 1001,1003
     python scripts/run_experiment.py --mission M7 --level hard --openings window --method agent --seeds 1001 --yes
+    python scripts/run_experiment.py --mission M3 --variant b --no-map --method agent --seeds 1001 --yes
 
 Methods: R0 (Rule-R0, no Bedrock) and agent (a Strands Agent on Bedrock). For
 the agent, --model picks the model: a short name (nova-lite = default,
@@ -29,8 +30,10 @@ the seed matters for M3 too and this shortcut has to go.)
 
 M7 (the maze, design.md §3.9) is for the agent only: Rule-R0 flies the
 specification's map and a maze is not on it. --conditions m7 runs its four
-conditions (easy / hard x full / window). The tool-call budget is 100 for M7
-and 60 for M3 / M4 (runner.tool_call_limit).
+conditions (easy / hard x full / window). --no-map runs M3 without the
+building map (walls, roof, openings not given; design.md §3.3), also for the
+agent only. The tool-call budget is 100 for M7 and M3 --no-map, 60 for the
+others (runner.tool_call_limit).
 
 --record chase | chase+overview saves a video of each flight next to its log
 (logs/<batch_id>/<run_id>.mp4; drone_agent.recording).
@@ -91,10 +94,16 @@ def conditions(args) -> list[Condition]:
             raise SystemExit("give --mission (or --conditions all / m7)")
         if args.mission == "M7":
             base = (Condition("M7", level=args.level, openings=args.openings),)
+        elif args.mission == "M3":
+            base = (Condition("M3", args.variant, building_map=not args.no_map),)
         else:
             base = (Condition(args.mission, args.variant, args.level),)
+    if args.no_map and args.mission != "M3":
+        raise SystemExit("--no-map is for --mission M3 only")
     if args.method == "R0" and any(c.mission == "M7" for c in base):
         raise SystemExit("M7 is for --method agent only: Rule-R0 cannot get through a maze that is not on its map")
+    if args.method == "R0" and any(not c.building_map for c in base):
+        raise SystemExit("--no-map is for --method agent only: Rule-R0 builds its route from the building map")
     out = []
     for c in base:
         seeds = args.seeds[:1] if (args.method, c.mission) in SEED_INDEPENDENT else args.seeds
@@ -118,6 +127,8 @@ def main() -> int:
     ap.add_argument("--level", default="easy", choices=("easy", "hard"))
     ap.add_argument("--variant", default="a", choices=("a", "b"), help="M3 / M4")
     ap.add_argument("--openings", default="full", choices=("full", "window"), help="M7: the entrance and exit")
+    ap.add_argument("--no-map", action="store_true",
+                    help="M3: do not give the building map (walls, roof, openings) to the decision maker")
     ap.add_argument("--seeds", type=parse_seeds, default=parse_seeds("1001"), help="e.g. 1001-1005 or 1001,1003")
     ap.add_argument("--viewer", action="store_true")
     ap.add_argument("--record", choices=MODES,
@@ -149,14 +160,14 @@ def main() -> int:
 
     trials = []
     for k, cond in enumerate(conds, 1):
-        r, path = run_trial(cond, args.method, execute, max_calls=tool_call_limit(cond.mission),
+        r, path = run_trial(cond, args.method, execute, max_calls=tool_call_limit(cond),
                             viewer=args.viewer, batch_id=batch_id, record=args.record)
         attempts = [path.name]
         for _ in range(HARNESS_RETRIES):
             if r["reason"] != "harness_error":
                 break
             print(f"  [{k}/{len(conds)}] {cond.name}: harness_error ({r.get('error')}); running again")
-            r, path = run_trial(cond, args.method, execute, max_calls=tool_call_limit(cond.mission),
+            r, path = run_trial(cond, args.method, execute, max_calls=tool_call_limit(cond),
                                 viewer=args.viewer, batch_id=batch_id, extra_meta={"retry_of": attempts[-1]},
                                 record=args.record)
             attempts.append(path.name)

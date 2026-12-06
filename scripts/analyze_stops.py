@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from drone_agent.avoidance import AVOID_CLEARANCE_M
+from drone_agent.missions.spec import for_decision_maker
 
 
 def segment_hits_box(p0: np.ndarray, p1: np.ndarray, lo, hi, pad: float = 0.0) -> bool:
@@ -51,7 +52,8 @@ def analyze(path: Path) -> tuple[dict, list[dict]]:
     """(run_start, one row per move_to) for one trial log."""
     records = [json.loads(line) for line in path.open()]
     start = records[0]
-    spec = [(s["min"], s["max"], s["name"]) for s in start["mission"].get("building", {}).get("structures", [])]
+    given = for_decision_maker(start["mission"])  # M3 without the building map: no structures were given
+    spec = [(s["min"], s["max"], s["name"]) for s in given.get("building", {}).get("structures", [])]
     stops = {e["command"]: e for e in records if e["type"] == "event" and e.get("kind") == "obstacle_stop"}
     known: list[dict] = []
     pos = np.asarray(start["initial_state"]["position_m"], dtype=float)

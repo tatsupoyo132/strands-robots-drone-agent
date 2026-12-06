@@ -38,6 +38,10 @@ Agent 方式の実行には Amazon Bedrock を利用できる AWS 認証情報�
 
 ## 使い方
 
+どのスクリプトもリポジトリのルートから、`.venv` の Python で実行する（例：`.venv/bin/python scripts/...`）。試験系は全試行成功で終了コード 0。
+
+### 機体と制御器を確かめる（Bedrock なし）
+
 ```bash
 # モデル検査（質量・慣性・actuator・地面・gear補正前後の推力→レンチ行列）
 python scripts/inspect_model.py
@@ -48,27 +52,52 @@ python scripts/check_signs.py
 # Flight Controller 単体試験 = 固定ルール方式（離陸→目標地点→着陸 を同一条件で3回）
 python scripts/test_controller.py --trials 3
 
-# ミッション前の実測（長距離・範囲の端・複数経由点・高い位置。障害物なし、Bedrock なし）
+# ミッション前の実測（長距離・範囲の端・複数経由点・高い位置。障害物なし）
 python scripts/measure_prereq.py [--checks 2-1,2-2,2-3,3-1,3-2,4] [--viewer]
+```
 
-# ミッションの環境をビューアで見る（何も飛ばさない）
-python scripts/show_environment.py --mission M3|M4 [--level easy|hard] [--variant a|b] [--seed 1001]
+### ミッションの環境と、Agent が受け取るものを見る（Bedrock なし）
 
-# M3・M4 のミッションをまとめて実行（ログは logs/<batch_id>/。Rule-R0 は Bedrock なし）
+```bash
+# 環境をビューアで見る（何も飛ばさない）
+python scripts/show_environment.py --mission M3 [--variant a|b]
+python scripts/show_environment.py --mission M4 [--level easy|hard] [--variant a|b] [--seed 1001]
+python scripts/show_environment.py --mission M7 [--level easy|hard] [--openings full|window] [--seed 1001]
+
+# Agent が受け取るもの（システムプロンプト・ツールの説明・指示文とミッション仕様）を表示
+python scripts/show_agent_prompt.py --mission M3 [--no-map]
+python scripts/show_agent_prompt.py --mission M4 [--level easy|hard]
+python scripts/show_agent_prompt.py --mission M7
+```
+
+### ミッションを流す
+
+1 回の実行が 1 つのバッチで、ログは `logs/<batch_id>/` に試行ごとに保存される。
+
+```bash
+# 固定ルール方式 Rule-R0（Bedrock なし）。M3・M4 の 6 条件、または 1 条件
 python scripts/run_experiment.py --conditions all --method R0 --seeds 1001-1010
 python scripts/run_experiment.py --mission M4 --level hard --variant b --method R0 --seeds 1001-1005
 
-# 集計表（logs/summary.csv・summary.md）と、1 試行を上から見た図
-python scripts/summarize.py [--seeds 1001-1005]
-python scripts/plot_trial.py logs/<batch_id>/<run_id>.jsonl
+# Agent 方式（Bedrock を使う。--yes が無いと、試行の数とモデルを表示するだけで実行しない）
+python scripts/run_experiment.py --mission M3 --variant b --method agent --model MODEL --seeds 1001 --yes
+
+# M3 を、建物の地図（壁・屋根・開口部）を渡さずに流す（Agent だけ、design.md §3.3）
+python scripts/run_experiment.py --mission M3 --variant b --no-map --method agent --model MODEL --seeds 1001 --yes
+
+# M7 地図の無い迷路（Agent だけ、design.md §3.9）。1 条件、または 4 条件（easy / hard × full / window）
+python scripts/run_experiment.py --mission M7 --level hard --openings window --method agent --model MODEL --seeds 1001 --yes
+python scripts/run_experiment.py --conditions m7 --method agent --model MODEL --seeds 1001 --yes
 ```
 
-Agent 方式（Bedrock を使う。`--yes` が無いと試行の数を表示するだけで実行しない）:
+| 条件 | 制限時間 | ツール呼び出しの上限 | 方式 |
+|---|---|---|---|
+| M3（-a・-b） | 260 s | 60 回 | R0・Agent |
+| M3 nomap（-a・-b） | 260 s | 100 回 | Agent だけ |
+| M4（easy・hard × -a・-b） | 180 s | 60 回 | R0・Agent |
+| M7（easy・hard × full・window） | 400 s | 100 回 | Agent だけ |
 
-```bash
-python scripts/run_experiment.py --mission M3 --variant b --method agent --seeds 1001 [--model MODEL] --yes
-python scripts/show_agent_prompt.py --mission M3   # Agent が受け取るもの（プロンプト・ツールの説明・指示文）を表示（Bedrock なし）
-```
+制限時間と上限は実験の安全装置で、判断する側には伝えない。
 
 `--model` には短い名前か、Bedrock のモデル ID（推論プロファイル ID）をそのまま渡す（`drone_agent.agent_method.MODELS`）。
 
@@ -76,12 +105,28 @@ python scripts/show_agent_prompt.py --mission M3   # Agent が受け取るもの
 |---|---|
 | `nova-lite`（既定） | `global.amazon.nova-2-lite-v1:0` |
 | `claude-opus` / `claude-sonnet` / `claude-haiku` | `global.anthropic.claude-{opus,sonnet,haiku}-5-5` |
-| ID を直接指定（例） | `global.anthropic.claude-sonnet-4-6` |
+| ID を直接指定：Opus 4.5（本番） | `global.anthropic.claude-opus-4-5-20251101-v1:0` |
+| ID を直接指定：Sonnet 4.6（予備実行） | `global.anthropic.claude-sonnet-4-6` |
 
-- temperature は 0 を送る。ただし temperature を受け付けないモデル（Claude 5 系など）には送らず、モデルの既定値で動かす（ログの `run_start` に記録）。
+- このアカウントでは Claude 5 系（Opus 5.5 など）は使えない（2026-12-05 に確認、AccessDeniedException）。本番は Opus 4.5 を ID で指定する。
+- temperature は 0 を送る。ただし temperature を受け付けないモデル（Claude 5 系、Opus 4.7・4.8 など）には送らず、モデルの既定値で動かす（ログの `run_start` に記録）。
 - 実行前に、使うモデル ID と temperature を表示する。
+- 作業ツリーに未コミットの変更があると警告する。その試行は報告する結果から外す（design.md §7.1）。
 
-ミッション（M3・M4）の内容、条件、成功判定、設定値は [docs/design.md](docs/design.md) の §3（ミッション定義）・§7（比較実験計画）を参照。
+ミッション（M3・M4・M7）の内容、条件、成功判定、設定値は [docs/design.md](docs/design.md) の §3（ミッション定義）・§7（比較実験計画）を参照。
+
+### ログを集計・分析する（Bedrock なし）
+
+```bash
+# 集計表（logs/summary.csv・summary.md）。M3・M4 の R0 と Agent を同じ seed で比べる
+python scripts/summarize.py [--seeds 1001-1005] [--batches BATCH1,BATCH2] [--include-dirty]
+
+# 1 試行を上から見た図（経路・地図・止まった所）
+python scripts/plot_trial.py logs/<batch_id>/<run_id>.jsonl [--out FILE.png]
+
+# 1 試行を時間順に表示：Agent の発言、指示、結果、本当の位置、止まった所の近くの物
+python scripts/show_timeline.py logs/<batch_id>/<run_id>.jsonl [--width 300]
+```
 
 ### 飛行を録画する
 
@@ -91,12 +136,10 @@ python scripts/show_agent_prompt.py --mission M3   # Agent が受け取るもの
 python scripts/run_experiment.py --mission M3 --variant b --method R0 --record chase+overview
 ```
 
-- `chase`: 機体の後ろから、進む方向を向いたカメラ。
+- `chase`: 機体の後ろから、進む方向を向いたカメラ。機体とカメラの間に壁があると、壁の手前まで寄る（迷路の角や行き止まりでも機体が隠れない）。
 - `chase+overview`: それに加えて、右下に飛行範囲全体を真上から見た小さな図（機体は赤、通った跡は黄）。
 - 画面には条件・方式・モデル、シミュレーション時刻、実行中のコマンド、直前のコマンドの結果を重ねて表示する。
 - 動画はシミュレーション時間で撮る。Agent が考えている間は映らず、コマンドからコマンドへ切り替わる。
-
-どのスクリプトもリポジトリのルートから実行する。試験系は全試行成功で終了コード 0。
 
 ### ビューアで確認する
 
@@ -228,8 +271,9 @@ scripts/
   measure_prereq.py    ミッション前の実測
   show_environment.py  ミッションの環境をビューアで見る
   show_agent_prompt.py Agent が受け取る内容を表示
-  run_experiment.py    M3・M4 の試行をまとめて実行
+  run_experiment.py    M3・M4・M7 の試行をまとめて実行
   summarize.py・plot_trial.py  集計表、1 試行の図
+  show_timeline.py     1 試行の時間順の表示（Agent の発言・指示・結果）
 logs/            実行ログ（JSONL、git管理外）
 docs/            設計・検証メモ
 ```

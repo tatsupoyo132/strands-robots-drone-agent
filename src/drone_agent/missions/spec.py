@@ -14,6 +14,11 @@ what is told and what is simulated cannot drift apart.
     M3: the warehouse as it is on the map -- range, walls and roof as boxes,
         and the openings. The -b condition (shutter W closed on site) is NOT
         in the specification: it is the same for -a and -b.
+        Without the building map (``building_map=False``, 2026-12-06): the
+        decision maker is told there is a closed warehouse with openings, but
+        not its interior range, walls, roof, openings or wall thickness
+        (``withheld``, removed by for_decision_maker). The full specification
+        stays for the evaluation and the log.
     M4: start, search target, landing zone and the flight area only. No
         obstacle is known (design.md §3.4); the landing zone depends on the
         level (easy / hard).
@@ -87,8 +92,16 @@ def _limits(cfg: FlightConfig, mission_time_s: float) -> dict:
     }
 
 
-def m3_spec(cfg: FlightConfig | None = None) -> dict:
-    """M3 structure inspection: the warehouse as mapped (shutter W open), same for -a and -b."""
+# What M3 without the building map does not give the decision maker (keys of "building").
+M3_BUILDING_MAP_KEYS = ("interior", "wall_thickness_m", "structures", "openings")
+
+
+def m3_spec(cfg: FlightConfig | None = None, building_map: bool = True) -> dict:
+    """M3 structure inspection: the warehouse as mapped (shutter W open), same for -a and -b.
+
+    ``building_map=False``: the building's layout is withheld from the decision maker
+    (``withheld``); the evaluation still uses the full specification.
+    """
     cfg = cfg or FlightConfig()
     structures = []
     for o in m3_objects("a"):
@@ -110,6 +123,8 @@ def m3_spec(cfg: FlightConfig | None = None) -> dict:
         "building": {
             "description": (
                 "A closed warehouse: walls on all four sides and a roof; the only ways in or out are the openings."
+                + ("" if building_map else " Its layout and where the openings are are unknown: "
+                   "find them with the drone's sensors.")
             ),
             "interior": {"x": _r(M3_INTERIOR_X), "y": _r(M3_INTERIOR_Y), "z": [0.0, M3_CEILING]},
             "wall_thickness_m": WALL_THICKNESS,
@@ -151,6 +166,7 @@ def m3_spec(cfg: FlightConfig | None = None) -> dict:
             "After the inspections, land at home within landing_radius_m of its centre.",
         ],
         "limits": _limits(cfg, M3_MISSION_TIME_S),
+        **({} if building_map else {"withheld": {"building": list(M3_BUILDING_MAP_KEYS)}}),
     }
 
 
@@ -212,14 +228,18 @@ def m7_spec(cfg: FlightConfig | None = None) -> dict:
 
 
 def for_decision_maker(spec: dict) -> dict:
-    """The specification as given to the decision maker: without the mission time limit.
+    """The specification as given to the decision maker: without the mission time limit,
+    and without what ``withheld`` lists (M3 without the building map).
 
     The mission time limit stays in the specification for the runner and the
     evaluation, but, like the tool-call budget, it is an experiment safeguard
     that the decision maker is not told about (design.md §4.5, 2026-11-30).
     """
     limits = {k: v for k, v in spec["limits"].items() if k != "mission_time_s"}
-    return {**spec, "limits": limits}
+    out = {k: v for k, v in spec.items() if k != "withheld"}
+    for section, keys in spec.get("withheld", {}).items():
+        out[section] = {k: v for k, v in out[section].items() if k not in keys}
+    return {**out, "limits": limits}
 
 
 def instruction(spec: dict) -> str:
@@ -231,6 +251,8 @@ def instruction(spec: dict) -> str:
             f"{order} の順に点検してください（各点検地点で指定の向きを向き、指定の時間その場に留まる）。"
             "点検のあと、開口部から外に出て、発着点に着陸してください。"
         )
+        if "withheld" in spec:
+            task += "倉庫の壁の配置と開口部の位置は分かっていません。"
     elif spec["mission"].startswith("M7"):
         task = (
             "ミッション: 発着点から離陸し、着陸ゾーンに着陸してください。"
