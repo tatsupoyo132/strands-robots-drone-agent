@@ -12,11 +12,14 @@ What is told and what is not follows design.md §4.5. Every number comes
 from FlightConfig or the mission specification, so it matches what is
 enforced. Not told: the abort bounds, the tilt and touchdown limits, the
 tool-call budget, the mission time limit (an experiment safeguard, like the
-budget; 2026-11-30), the avoidance thresholds, any true value.
+budget; 2026-11-30), the avoidance thresholds, any true value. Told as a
+safety rule, not as a threshold: keep move_to targets at least
+AVOID_CLEARANCE_M from obstacles (2026-12-06).
 """
 
 from __future__ import annotations
 
+from drone_agent.avoidance import AVOID_CLEARANCE_M
 from drone_agent.flight import FlightConfig
 
 # --------------------------------------------------------------- models
@@ -83,6 +86,7 @@ def system_prompt(cfg: FlightConfig | None = None) -> str:
 - 離陸するときは、現在の x, y のまま move_to で高度を上げること。
 - move_to を呼ぶ前に、今の位置から目標までの直線が、ミッション仕様の構造物と map の箱を通らないかを確かめること。
   通る場合は、それらの外側を回る経由点に分けること。
+- move_to の目標は、ミッション仕様の構造物と map の箱から {AVOID_CLEARANCE_M:g} m 以上離すこと（障害物に近づきすぎると危険なため）。
 - success 以外が返ったら、結果の message・final_state・map を確認し、計画を見直すこと。
 - mission_ended が返ったら、それ以上ツールを呼ばずに終えること。
 - ミッションが終わったら、行ったことと最終状態を簡潔に報告すること。
