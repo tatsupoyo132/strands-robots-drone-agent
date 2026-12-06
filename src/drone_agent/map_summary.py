@@ -27,8 +27,16 @@ Rules (fixed and conservative: what was seen is never dropped or shrunk):
        shape changes (corners, windows) -- the north wall of M7 into z 0-1,
        1-3.5 and 3.5-9 -- and the decision maker read a box alone as "free
        below / above it". Still only occupied voxels are inside a box.
+    5. Given ``z_max`` (the flight ceiling), every box is cut there, boxes
+       wholly above it are dropped, and a box then inside another is dropped
+       (2026-12-06). Above the ceiling the decision maker cannot fly, and
+       there the wall tops are seen unevenly, which left narrow full-height
+       boxes beside the wall's main box that were read as pillars with gaps
+       between them. Cutting the boxes, not the voxels, keeps everything
+       below the ceiling as it was (rule 1 still fills with what was seen
+       above it).
 
-Every occupied voxel ends up inside some box (``covers_all`` checks it).
+Every occupied voxel (below ``z_max``) ends up inside some box (``covers_all`` checks it).
 Only what has been seen is listed: unseen parts of an object, and objects
 not seen at all, are not in the list.
 
@@ -109,14 +117,26 @@ def grow_vertically(mask: np.ndarray, boxes: list[tuple[int, ...]]) -> list[tupl
             k1 += 1
         grown.add((i0, j0, k0, i1, j1, k1))
 
+    return drop_contained(grown)
+
+
+def drop_contained(boxes) -> list[tuple[int, ...]]:
+    """The boxes (half-open index boxes) that do not lie inside another one, sorted, without duplicates."""
+    boxes = set(boxes)
+
     def inside(a, b) -> bool:
         return a != b and all(b[n] <= a[n] for n in range(3)) and all(a[n] <= b[n] for n in range(3, 6))
 
-    return [a for a in sorted(grown) if not any(inside(a, b) for b in grown)]
+    return [a for a in sorted(boxes) if not any(inside(a, b) for b in boxes)]
 
 
-def obstacle_boxes(grid_map: OccupancyMap) -> list[ObstacleBox]:
-    """The obstacles seen so far, as boxes (rules in the module docstring)."""
+def cut_at(boxes, k_max: int) -> list[tuple[int, ...]]:
+    """Rule 5: cut the boxes at voxel layer ``k_max`` (drop those wholly above), then drop boxes inside another."""
+    return drop_contained((i0, j0, k0, i1, j1, min(k1, k_max)) for i0, j0, k0, i1, j1, k1 in boxes if k0 < k_max)
+
+
+def obstacle_boxes(grid_map: OccupancyMap, z_max: float | None = None) -> list[ObstacleBox]:
+    """The obstacles seen so far, as boxes (rules in the module docstring); cut at ``z_max`` if given (rule 5)."""
     v = grid_map.voxel
     # Empty runs of n voxels with n * v < PASSABLE_GAP_M (n <= 5 for 0.25 m voxels).
     occ = fill_gaps(grid_map.grid == OCCUPIED, int(np.ceil(PASSABLE_GAP_M / v - 1e-9)) - 1)
@@ -133,8 +153,10 @@ def obstacle_boxes(grid_map: OccupancyMap) -> list[ObstacleBox]:
         else:
             large[sl] |= occ[sl] & in_group[:, :, None]
     index_boxes += grow_vertically(large, greedy_boxes(large))
-
     lo = grid_map.lo
+    if z_max is not None:
+        index_boxes = cut_at(index_boxes, int(round((z_max - lo[2]) / v)))
+
     return [
         ObstacleBox(
             tuple(float(lo[a] + b[a] * v) for a in range(3)),
@@ -144,9 +166,11 @@ def obstacle_boxes(grid_map: OccupancyMap) -> list[ObstacleBox]:
     ]
 
 
-def covers_all(grid_map: OccupancyMap, boxes: list[ObstacleBox]) -> bool:
-    """True if every occupied voxel of the map lies inside some box (nothing seen was dropped)."""
+def covers_all(grid_map: OccupancyMap, boxes: list[ObstacleBox], z_max: float | None = None) -> bool:
+    """True if every occupied voxel of the map (below ``z_max``, if given) lies inside some box (nothing seen was dropped)."""
     centres = grid_map.voxel_centers(OCCUPIED)
+    if z_max is not None:
+        centres = centres[centres[:, 2] < z_max]
     inside = np.zeros(len(centres), dtype=bool)
     for b in boxes:
         inside |= np.all((centres >= b.lo) & (centres <= b.hi), axis=1)

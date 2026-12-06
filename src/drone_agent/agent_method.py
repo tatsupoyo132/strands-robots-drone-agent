@@ -14,12 +14,15 @@ enforced. Not told: the abort bounds, the tilt and touchdown limits, the
 tool-call budget, the mission time limit (an experiment safeguard, like the
 budget; 2026-11-30), the avoidance thresholds, any true value. Told as a
 safety rule, not as a threshold: keep move_to targets at least
-AVOID_CLEARANCE_M from obstacles (2026-12-06).
+AVOID_CLEARANCE_M from obstacles (2026-12-06). Also told (2026-12-06): the
+drone's size (2 x DRONE_RADIUS_M) and that narrower widths cannot be flown
+through; that touching or overlapping map boxes are one object; that the
+boxes are cut at the flight ceiling (map_summary rule 5).
 """
 
 from __future__ import annotations
 
-from drone_agent.avoidance import AVOID_CLEARANCE_M
+from drone_agent.avoidance import AVOID_CLEARANCE_M, DRONE_RADIUS_M
 from drone_agent.flight import FlightConfig
 
 # --------------------------------------------------------------- models
@@ -67,10 +70,13 @@ def system_prompt(cfg: FlightConfig | None = None) -> str:
 - 移動中、機体は近くの障害物を自分で避ける。避けても目標に近づけなくなると、その場に止まって "obstacle_stop" を返す。
   これは故障ではなく、次の指示を受け付ける。止まった位置（final_state）と地図（map）を見て、別の経路を考える。
 - 着陸（land）の間は障害物を避けない。真下に何も無い所で着陸させる。
+- 機体の大きさは約 {2 * DRONE_RADIUS_M:g} m（中心からプロペラの先まで約 {DRONE_RADIUS_M:g} m）。これより狭い幅は通れない。
 
 地図: get_drone_state・move_to・land の結果には map が付く。map.obstacles は、機体のセンサーでこれまでに見えた障害物を
 箱（min と max の角の座標 [x, y, z]）で表したもの。見えた物だけが載っていて、まだ見ていない場所にも障害物があるかもしれない。
 ミッション仕様の地図（あれば）と現場が違うこともある。違いは map で分かる。
+箱は重なったり接したりしている。重なっている箱や接している箱は 1 つの物で、その境目は通れない。
+箱は飛行できる高さの上限（z = {c.target_z_max}）で切ってある。物はそれより高いこともある。
 
 ステータス:
 - success: 指示どおり完了した。
