@@ -21,6 +21,12 @@ Rules (fixed and conservative: what was seen is never dropped or shrunk):
        or would have to be larger than the box to contain the voxels).
     3. Larger groups are covered exactly by boxes (greedy along x, then y,
        then z), so walls become slabs and openings stay open.
+    4. Each of those boxes is then grown down and up as long as its whole
+       footprint stays occupied (boxes may overlap), and a box inside another
+       is dropped (2026-12-06). Without this one wall was split by height where its
+       shape changes (corners, windows) -- the north wall of M7 into z 0-1,
+       1-3.5 and 3.5-9 -- and the decision maker read a box alone as "free
+       below / above it". Still only occupied voxels are inside a box.
 
 Every occupied voxel ends up inside some box (``covers_all`` checks it).
 Only what has been seen is listed: unseen parts of an object, and objects
@@ -91,6 +97,24 @@ def greedy_boxes(mask: np.ndarray) -> list[tuple[int, int, int, int, int, int]]:
     return boxes
 
 
+def grow_vertically(mask: np.ndarray, boxes: list[tuple[int, ...]]) -> list[tuple[int, ...]]:
+    """Rule 4: grow each box down and up while its footprint stays occupied in ``mask``,
+    then drop boxes that lie inside another (half-open index boxes, as greedy_boxes)."""
+    nz = mask.shape[2]
+    grown = set()
+    for i0, j0, k0, i1, j1, k1 in boxes:
+        while k0 > 0 and mask[i0:i1, j0:j1, k0 - 1].all():
+            k0 -= 1
+        while k1 < nz and mask[i0:i1, j0:j1, k1].all():
+            k1 += 1
+        grown.add((i0, j0, k0, i1, j1, k1))
+
+    def inside(a, b) -> bool:
+        return a != b and all(b[n] <= a[n] for n in range(3)) and all(a[n] <= b[n] for n in range(3, 6))
+
+    return [a for a in sorted(grown) if not any(inside(a, b) for b in grown)]
+
+
 def obstacle_boxes(grid_map: OccupancyMap) -> list[ObstacleBox]:
     """The obstacles seen so far, as boxes (rules in the module docstring)."""
     v = grid_map.voxel
@@ -108,7 +132,7 @@ def obstacle_boxes(grid_map: OccupancyMap) -> list[ObstacleBox]:
             index_boxes.append((sl[0].start, sl[1].start, int(ks.min()), sl[0].stop, sl[1].stop, int(ks.max()) + 1))
         else:
             large[sl] |= occ[sl] & in_group[:, :, None]
-    index_boxes += greedy_boxes(large)
+    index_boxes += grow_vertically(large, greedy_boxes(large))
 
     lo = grid_map.lo
     return [
