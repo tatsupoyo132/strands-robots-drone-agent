@@ -156,6 +156,7 @@ def trial_metrics(records: list[dict]) -> dict:
         "mission": cond.get("mission"),
         "level": cond.get("level") if cond.get("mission") in ("M4", "M7") else None,
         "openings": cond.get("openings") if cond.get("mission") == "M7" else None,
+        "building_map": cond.get("building_map", True) if cond.get("mission") == "M3" else None,
         "variant": cond.get("variant"),
         "seed": start.get("seed"),
         "model": start.get("model"),
