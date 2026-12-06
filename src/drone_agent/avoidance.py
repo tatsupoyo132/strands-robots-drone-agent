@@ -43,7 +43,8 @@ from scipy.spatial import cKDTree
 from drone_agent.geometry import unit_vector
 from drone_agent.mapping import OCCUPIED, OccupancyMap
 
-AVOID_CLEARANCE_M = 0.75  # X10 "Standard (Narrow Spaces): 39cm" tip clearance + 0.35 m drone radius
+DRONE_RADIUS_M = 0.35  # centre to propeller tip, about (the drone is about 0.7 m across; design.md §3.1)
+AVOID_CLEARANCE_M = 0.75  # X10 "Standard (Narrow Spaces): 39cm" tip clearance + DRONE_RADIUS_M
 LOOKAHEAD_M = 4.0
 SAMPLE_STEP_M = 0.125  # half a voxel
 MIN_Z_M = 0.5  # never descend below this while avoiding (landing is not avoided)

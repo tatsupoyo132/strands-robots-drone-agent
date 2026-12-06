@@ -116,7 +116,8 @@ class DroneCommands:
 
     def _map_payload(self) -> dict:
         """The drone's map as it is now (the whole flight area)."""
-        return {"map": {"note": MAP_NOTE, "obstacles": [b.to_dict() for b in obstacle_boxes(self.session.map)]}}
+        boxes = obstacle_boxes(self.session.map, z_max=self.session.cfg.target_z_max)  # cut at the flight ceiling (rule 5)
+        return {"map": {"note": MAP_NOTE, "obstacles": [b.to_dict() for b in boxes]}}
 
     def _end_mission(self, reason: str) -> None:
         if self.ended is None:
