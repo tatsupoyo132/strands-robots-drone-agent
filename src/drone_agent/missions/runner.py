@@ -76,6 +76,17 @@ ALL_CONDITIONS = (
     Condition("M4", "b", "hard"),
 )
 
+# Names shown on the video instead of the condition name (the names used in the slides);
+# logs, file names and the summary keep the condition name. Keyed by the name without "-s<seed>".
+# These videos do not show the model id either.
+VIDEO_NAMES = {"M3-b-nomap": "Mission1"}
+
+
+def video_name(cond: "Condition") -> str:
+    """The name written on the video for ``cond``: VIDEO_NAMES' entry, else the condition name."""
+    return VIDEO_NAMES.get(cond.name.rsplit("-s", 1)[0], cond.name)
+
+
 # M7 (design.md §3.9): not in ALL_CONDITIONS -- Rule-R0 cannot get through a maze, it is for the Agent.
 M7_CONDITIONS = tuple(Condition("M7", level=lv, openings=op) for lv in ("easy", "hard") for op in ("full", "window"))
 
@@ -107,7 +118,7 @@ def scene(cond: Condition, cfg: FlightConfig):
     """(objects, start_xy, spec, monitor, evaluate, true layout for the log) for a condition."""
     if cond.mission == "M3":
         spec = m3_spec(cfg, building_map=cond.building_map)
-        return m3_objects(cond.variant), M3_HOME, spec, m3_inspection.M3Monitor(spec=spec), m3_inspection.evaluate, None
+        return m3_objects(cond.variant, cond.building_map), M3_HOME, spec, m3_inspection.M3Monitor(spec=spec), m3_inspection.evaluate, None
     if cond.mission == "M4":
         spec = m4_spec(cond.level, cfg)
         layout = asdict(m4_layout(cond.seed, cond.level))
@@ -177,7 +188,9 @@ def run_trial(
         monitor.attach(session, logger)
         commands.listeners.append(monitor.command)
         if record:
-            title = f"{cond.name}  {method}" + (f" ({execute.model_id})" if hasattr(execute, "model_id") else "")
+            title = f"{video_name(cond)}  {method}"
+            if hasattr(execute, "model_id") and video_name(cond) == cond.name:
+                title += f" ({execute.model_id})"  # not on the videos renamed for the slides (VIDEO_NAMES)
             recorder = FlightRecorder(session._m, session._d, session._bid, logger.path.with_suffix(".mp4"),
                                       mode=record, title=title)
             session.recorder = recorder

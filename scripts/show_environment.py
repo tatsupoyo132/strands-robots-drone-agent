@@ -36,11 +36,13 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=1001, help="M4: the woods and the -b obstacle / dead end; M7: the maze")
     ap.add_argument("--openings", choices=("full", "window"), default="full",
                     help="M7 only: the entrance and exit as full-height gaps or as windows")
+    ap.add_argument("--no-map", action="store_true",
+                    help="M3: the nomap condition (in -b, W is a plain wall instead of a closed shutter)")
     args = ap.parse_args()
 
     if args.mission == "M3":
-        objects, start = m3_objects(args.variant), M3_HOME
-        title = f"M3-{args.variant}"
+        objects, start = m3_objects(args.variant, building_map=not args.no_map), M3_HOME
+        title = f"M3-{args.variant}" + ("-nomap" if args.no_map else "")
     elif args.mission == "M7":
         objects, start = m7_objects(args.seed, args.level, args.openings), M7_START
         layout = m7_layout(args.seed, args.level)

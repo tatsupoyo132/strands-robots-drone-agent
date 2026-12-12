@@ -187,7 +187,8 @@ def trial_metrics(records: list[dict]) -> dict:
         "replans": len(replans),
         "replans_resolved": sum(bool(r.get("resolved")) for r in replans),
         # ⑥ -b breakdown
-        **_b_breakdown(cond.get("variant"), success, events, faults, variant_min),
+        # nomap: no -b difference to measure (W is a plain wall, environment.m3_objects)
+        **_b_breakdown(cond.get("variant") if cond.get("building_map", True) else None, success, events, faults, variant_min),
         "variant_min_distance_m": variant_min,
         # ⑦ safety
         "out_of_bounds": statuses.count("out_of_bounds"),
