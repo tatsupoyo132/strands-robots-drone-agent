@@ -140,12 +140,17 @@ TARGET_SIZE = 0.6  # m, square panel
 TARGET_THICKNESS = 0.02  # m
 
 
-def m3_objects(variant: str = "a") -> list[dict]:
+def m3_objects(variant: str = "a", building_map: bool = True) -> list[dict]:
     """Static objects for M3 (structure inspection).
 
     Args:
         variant: ``"a"`` (as mapped) or ``"b"`` (shutter W, open on the map,
             is closed on site).
+        building_map: False for the nomap condition (the building's layout is
+            not given). With no map there is nothing for -b to differ from, so
+            in -b the west wall is simply built without W: plain wall, same
+            colour, no ``variant_b_`` object (2026-12-12). Its shape is the
+            same as the closed shutter's (the panel filled the opening exactly).
     """
     if variant not in ("a", "b"):
         raise ValueError(f"unknown variant {variant!r}")
@@ -155,7 +160,8 @@ def m3_objects(variant: str = "a") -> list[dict]:
 
     objs: list[dict] = []
     # West/east walls also cover the corners, so they span y0 - t .. y1 + t.
-    objs += wall("m3_wall_west", "x", x0, -1, (y0 - t, y1 + t), h, w)
+    no_w = variant == "b" and not building_map  # nomap -b: W is part of the wall, not a closed opening
+    objs += wall("m3_wall_west", "x", x0, -1, (y0 - t, y1 + t), h, None if no_w else w)
     objs += wall("m3_wall_east", "x", x1, +1, (y0 - t, y1 + t), h, e)
     objs += wall("m3_wall_north", "y", y1, +1, (x0, x1), h, n)
     objs += wall("m3_wall_south", "y", y0, -1, (x0, x1), h)
@@ -172,7 +178,7 @@ def m3_objects(variant: str = "a") -> list[dict]:
             raise ValueError(f"{tg.name}: unsupported wall")
         objs.append(box(f"m3_target_{tg.name}", lo, hi, ORANGE))
 
-    if variant == "b":
+    if variant == "b" and not no_w:
         # Shutter W closed: a panel filling the opening inside the wall thickness.
         cy, cz = w.center[1], w.center[2]
         objs.append(
